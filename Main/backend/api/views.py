@@ -143,17 +143,21 @@ def _daily_budget_response(retry_after=None, scope=None) -> JsonResponse:
                 'message': 'Daily agent run limit reached; resets at 00:00 UTC.'}
     resp = JsonResponse(body, status=429)
     resp['Retry-After'] = str(retry_after or seconds_until_utc_reset())
+    # OpenAI SDKs ignore Retry-After > 60s but honor this: don't burn retries.
+    resp['x-should-retry'] = 'false'
     return resp
 
 
 def _disabled_response() -> JsonResponse:
     """503 for a kill-switched (or misconfigured) agent budget. No
     Retry-After: unlike a daily cap it does not reset on its own."""
-    return JsonResponse(
+    resp = JsonResponse(
         {'error': 'agents_disabled',
          'message': 'Agent runs are temporarily disabled.'},
         status=503,
     )
+    resp['x-should-retry'] = 'false'
+    return resp
 
 
 def _slot_rejected_response(exc: Exception) -> JsonResponse:
@@ -339,15 +343,15 @@ def chat_response(request: HttpRequest) -> JsonResponse:
             user_time=params.get('user_time')
         )
 
-        context_mgr.add_user_message(session_id, question)
-
-        messages = context_mgr.get_formatted_messages_for_api(session_id)
-
         models = [m.strip() for m in selected_models.split(',') if m.strip()]
         responses = {}
 
         try:
             with agent_run_slot(get_request_identity(request)):
+                # Record the question only once a slot is granted: a rejected
+                # request must not leave an orphan user turn in the history.
+                context_mgr.add_user_message(session_id, question)
+                messages = context_mgr.get_formatted_messages_for_api(session_id)
                 for model in models:
                     try:
                         start_time = time.time()
@@ -446,16 +450,16 @@ def adv_response(request: HttpRequest) -> JsonResponse:
             user_time=params.get('user_time')
         )
 
-        context_mgr.add_user_message(session_id, question)
-
-        messages = context_mgr.get_formatted_messages_for_api(session_id)
-
         models = [m.strip() for m in selected_models.split(',') if m.strip()]
         responses = {}
         all_sources = []
 
         try:
             with agent_run_slot(get_request_identity(request)):
+                # Record the question only once a slot is granted: a rejected
+                # request must not leave an orphan user turn in the history.
+                context_mgr.add_user_message(session_id, question)
+                messages = context_mgr.get_formatted_messages_for_api(session_id)
                 for model in models:
                     try:
                         start_time = time.time()

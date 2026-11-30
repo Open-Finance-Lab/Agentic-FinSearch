@@ -493,6 +493,7 @@ class TestBudgetEnforcement:
         assert response["Retry-After"] == "4321"
         data = json.loads(response.content)
         assert data["error"]["code"] == "daily_budget_exceeded"
+        assert response["x-should-retry"] == "false"
         assert "message" in data["error"]
         mock_agent.assert_not_called()
 

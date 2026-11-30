@@ -6,6 +6,7 @@ import { slotRejectionMessage } from './slotRejection.js';
 
 const STREAM_LOST_MESSAGE = 'The connection dropped before the answer finished. Please ask again.';
 const CONNECT_FAILED_MESSAGE = 'Could not reach FinSearch. Check your connection and ask again.';
+const STREAM_ERROR_MESSAGE = 'The answer was interrupted by a server error. Please ask again.';
 
 // Session ID management
 let currentSessionId = sessionStorage.getItem('fingpt_session_id');
@@ -206,7 +207,14 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
 
             if (data.error) {
                 if (typeof onError === 'function') {
-                    onError(new Error(data.error));
+                    const err = new Error(data.error);
+                    if (fullResponse.trim()) {
+                        // Mid-answer server error: keep the partial text and
+                        // add a fixed notice (server text is never rendered).
+                        err.streamLost = true;
+                        err.userMessage = STREAM_ERROR_MESSAGE;
+                    }
+                    onError(err);
                 }
                 closeStream();
                 return;

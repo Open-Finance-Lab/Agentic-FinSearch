@@ -19,8 +19,10 @@ Three independent ceilings are enforced per run, in a fixed order so a
      expires mid-stream (which would reseed it at 0 and drift the cap); a
      release that is skipped (crash, missed finally) still self-heals within
      the TTL instead of wedging the slot for ~26h.
-  2. global daily — total runs community-wide for the current UTC day.
-  3. per-identity — runs for one identity (``ip:<addr>`` today) for the day.
+  2. per-identity — runs for one identity (``ip:<addr>`` today) for the day.
+     Checked before the global counter so an over-budget identity never
+     touches the shared ceiling.
+  3. global daily — total runs community-wide for the current UTC day.
 """
 import logging
 import math
@@ -201,17 +203,6 @@ def _safe_decr(key: str):
         return None
 
 
-def _release_on_daily_reject(global_key: str):
-    """Roll back a run rejected by a daily ceiling: release its global tick and
-    its in-flight slot. The per-identity counter is intentionally NOT rolled
-    back — it counts this identity's own (already over-budget) attempts. Naming
-    the rollback set once keeps the global-ceiling and per-identity-budget
-    rejection paths from drifting (a rejected run must never burn the shared
-    ceiling, or one identity could DoS-amplify the community-wide cap)."""
-    _safe_decr(global_key)
-    _safe_decr(_INFLIGHT_KEY)
-
-
 @contextmanager
 def agent_run_slot(identity: str):
     """Reserve one agent run slot for ``identity`` or raise.
@@ -250,29 +241,14 @@ def agent_run_slot(identity: str):
             f"(max {AGENT_MAX_CONCURRENCY})"
         )
 
-    # (2) global daily ceiling.
-    global_runs = _incr(global_key, _DAILY_TTL)
-    if global_runs > AGENT_GLOBAL_DAILY_CEILING:
-        # Roll back this rejected run's own global tick so the counter sits AT
-        # the ceiling instead of inflating past it on every rejected attempt.
-        _release_on_daily_reject(global_key)
-        logger.warning(
-            "agent_run_slot: global daily ceiling hit (%s, max %s)",
-            global_runs, AGENT_GLOBAL_DAILY_CEILING,
-        )
-        raise BudgetExceeded(
-            f"global daily ceiling reached (max {AGENT_GLOBAL_DAILY_CEILING})",
-            retry_after=seconds_until_utc_reset(now), scope="global",
-        )
-
-    # (3) per-identity daily budget.
+    # (2) per-identity daily budget — BEFORE the global counter, so an
+    # identity hammering past its own budget never touches the shared ceiling
+    # (not even a transient incr/decr that could wrongly reject someone else
+    # sitting right at the ceiling). Its counter is intentionally left
+    # incremented: it counts this identity's own over-budget attempts.
     identity_runs = _incr(identity_key, _DAILY_TTL)
     if identity_runs > AGENT_DAILY_RUN_BUDGET:
-        # A rejected run must NOT burn the shared global ceiling — otherwise one
-        # identity over its own budget could exhaust the community-wide ceiling
-        # via rejected attempts (DoS amplification). The per-identity counter is
-        # intentionally left incremented: it counts this identity's attempts.
-        _release_on_daily_reject(global_key)
+        _safe_decr(_INFLIGHT_KEY)
         logger.warning(
             "agent_run_slot: daily budget hit for %s (%s, max %s)",
             identity, identity_runs, AGENT_DAILY_RUN_BUDGET,
@@ -281,6 +257,24 @@ def agent_run_slot(identity: str):
             f"daily run budget reached for {identity} "
             f"(max {AGENT_DAILY_RUN_BUDGET})",
             retry_after=seconds_until_utc_reset(now), scope="identity",
+        )
+
+    # (3) global daily ceiling. On reject, roll back this run's global tick
+    # (the counter sits AT the ceiling instead of inflating past it), its
+    # identity tick (the run never happened, through no fault of the caller)
+    # and its in-flight slot.
+    global_runs = _incr(global_key, _DAILY_TTL)
+    if global_runs > AGENT_GLOBAL_DAILY_CEILING:
+        _safe_decr(global_key)
+        _safe_decr(identity_key)
+        _safe_decr(_INFLIGHT_KEY)
+        logger.warning(
+            "agent_run_slot: global daily ceiling hit (%s, max %s)",
+            global_runs, AGENT_GLOBAL_DAILY_CEILING,
+        )
+        raise BudgetExceeded(
+            f"global daily ceiling reached (max {AGENT_GLOBAL_DAILY_CEILING})",
+            retry_after=seconds_until_utc_reset(now), scope="global",
         )
 
     try:

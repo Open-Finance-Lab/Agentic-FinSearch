@@ -141,6 +141,7 @@ class TestNonStreamSlotReject(SimpleTestCase):
             resp = views.chat_response(req)
         self.assertEqual(resp.status_code, 503)
         self.assertFalse(resp.has_header('Retry-After'))
+        self.assertEqual(resp['x-should-retry'], 'false')
         self.assertEqual(json.loads(resp.content)['error'], 'agents_disabled')
 
     def test_budget_exceeded_retry_after_wins_over_fresh_clock(self):

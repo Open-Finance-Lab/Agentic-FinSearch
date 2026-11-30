@@ -90,18 +90,22 @@ def _daily_budget_response(retry_after=None, scope=None) -> JsonResponse:
         status=429,
     )
     resp['Retry-After'] = str(retry_after or seconds_until_utc_reset())
+    # OpenAI SDKs ignore Retry-After > 60s but honor this: don't burn retries.
+    resp['x-should-retry'] = 'false'
     return resp
 
 
 def _disabled_response() -> JsonResponse:
     """OpenAI-style 503 for a kill-switched (or misconfigured) agent budget.
     No Retry-After: unlike a daily cap it does not reset on its own."""
-    return JsonResponse(
+    resp = JsonResponse(
         {'error': {'message': 'Agent runs are temporarily disabled.',
                    'type': 'server_error',
                    'code': 'agents_disabled'}},
         status=503,
     )
+    resp['x-should-retry'] = 'false'
+    return resp
 
 
 def _slot_rejected_response(exc: Exception) -> JsonResponse:

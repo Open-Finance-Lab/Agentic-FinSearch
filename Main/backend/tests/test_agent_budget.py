@@ -92,7 +92,7 @@ class AgentBudgetTests(SimpleTestCase):
             # Per-identity counter reflects the rejected incr (never reset).
             self.assertEqual(cache.get(ikey), 3)
 
-    def test_global_ceiling_rejects_before_per_identity(self):
+    def test_global_reject_rolls_back_identity_tick(self):
         with mock.patch.multiple(
             agent_budget,
             AGENT_MAX_CONCURRENCY=3,
@@ -110,8 +110,10 @@ class AgentBudgetTests(SimpleTestCase):
             with self.assertRaises(agent_budget.BudgetExceeded):
                 with agent_budget.agent_run_slot(fresh):
                     pass
-            # Global reject happens BEFORE the per-identity incr.
-            self.assertIsNone(cache.get(fresh_key))
+            # Identity is checked first; the global reject then rolls the
+            # identity tick back (the run never happened), plus its own tick.
+            self.assertEqual(cache.get(fresh_key), 0)
+            self.assertEqual(cache.get(gkey), 2)
             self.assertEqual(cache.get("agent:inflight"), 0)
 
     def test_release_on_exit_and_never_reset_to_one(self):
@@ -229,6 +231,27 @@ class AgentBudgetTests(SimpleTestCase):
                         pass
             # Global stays at the single admitted run -> headroom preserved.
             self.assertEqual(cache.get(gkey), 1)
+
+    def test_over_budget_identity_never_touches_global_counter(self):
+        # The identity check runs first, so an over-budget caller can't even
+        # transiently bump the global counter past the ceiling and get a
+        # legitimate run at the edge rejected.
+        with mock.patch.multiple(
+            agent_budget,
+            AGENT_MAX_CONCURRENCY=3,
+            AGENT_DAILY_RUN_BUDGET=1,
+            AGENT_GLOBAL_DAILY_CEILING=5,
+        ):
+            ident = "ip:6.6.6.6"
+            with agent_budget.agent_run_slot(ident):
+                pass
+            with mock.patch.object(agent_budget, "_incr",
+                                   wraps=agent_budget._incr) as m_incr:
+                with self.assertRaises(agent_budget.BudgetExceeded):
+                    with agent_budget.agent_run_slot(ident):
+                        pass
+            touched = [c.args[0] for c in m_incr.call_args_list]
+            self.assertNotIn(f"agent:runs:{agent_budget._utc_date()}", touched)
 
     def test_global_ceiling_reject_rolls_back_global_tick(self):
         # A run rejected AT the global ceiling must also roll its own tick
