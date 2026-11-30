@@ -89,8 +89,9 @@ class AgentBudgetTests(SimpleTestCase):
                     pass
             # Inflight slot released even though the daily run was rejected.
             self.assertEqual(cache.get("agent:inflight"), 0)
-            # Per-identity counter reflects the rejected incr (never reset).
-            self.assertEqual(cache.get(ikey), 3)
+            # Steady-state rejection is read-only: the counter is not bumped
+            # (and never reset).
+            self.assertEqual(cache.get(ikey), 2)
 
     def test_global_reject_rolls_back_identity_tick(self):
         with mock.patch.multiple(
@@ -110,9 +111,9 @@ class AgentBudgetTests(SimpleTestCase):
             with self.assertRaises(agent_budget.BudgetExceeded):
                 with agent_budget.agent_run_slot(fresh):
                     pass
-            # Identity is checked first; the global reject then rolls the
-            # identity tick back (the run never happened), plus its own tick.
-            self.assertEqual(cache.get(fresh_key), 0)
+            # A full ceiling is caught by the read-only pre-check: no counter
+            # (identity, global or in-flight) is touched.
+            self.assertIsNone(cache.get(fresh_key))
             self.assertEqual(cache.get(gkey), 2)
             self.assertEqual(cache.get("agent:inflight"), 0)
 
@@ -204,11 +205,10 @@ class AgentBudgetTests(SimpleTestCase):
             with self.assertRaises(agent_budget.BudgetExceeded):
                 with agent_budget.agent_run_slot(ident):
                     pass
-            # GLOBAL tick rolled back: a rejected run must not burn the
-            # shared ceiling.
+            # A rejected run must not burn the shared ceiling, and the
+            # steady-state rejection (read-only pre-check) touches nothing.
             self.assertEqual(cache.get(gkey), 1)
-            # Per-identity counter still records the attempt (not rolled back).
-            self.assertEqual(cache.get(ikey), 2)
+            self.assertEqual(cache.get(ikey), 1)
             self.assertEqual(cache.get("agent:inflight"), 0)
 
     def test_rejected_identity_runs_do_not_advance_global_ceiling(self):
@@ -252,6 +252,33 @@ class AgentBudgetTests(SimpleTestCase):
                         pass
             touched = [c.args[0] for c in m_incr.call_args_list]
             self.assertNotIn(f"agent:runs:{agent_budget._utc_date()}", touched)
+            # The read-only pre-check catches it before the in-flight slot.
+            self.assertNotIn(agent_budget._INFLIGHT_KEY, touched)
+
+    def test_identity_racing_past_precheck_never_touches_global(self):
+        # Edge race: the pre-check passes but the atomic identity incr goes
+        # over. The global counter must still be untouched.
+        with mock.patch.multiple(
+            agent_budget,
+            AGENT_MAX_CONCURRENCY=3,
+            AGENT_DAILY_RUN_BUDGET=1,
+            AGENT_GLOBAL_DAILY_CEILING=5,
+        ):
+            ident = "ip:5.5.5.5"
+            date = agent_budget._utc_date()
+            ikey = f"agent:runs:{date}:{ident}"
+            real_get = cache.get
+            # Simulate a concurrent request: pre-check reads 0, but the
+            # counter is already at the budget when we increment.
+            cache.set(ikey, 1, 60)
+            with mock.patch.object(agent_budget.cache, "get",
+                                   side_effect=lambda k, *a, **kw: 0 if k == ikey else real_get(k, *a, **kw)):
+                with self.assertRaises(agent_budget.BudgetExceeded) as ctx:
+                    with agent_budget.agent_run_slot(ident):
+                        pass
+            self.assertEqual(ctx.exception.scope, "identity")
+            self.assertIsNone(cache.get(f"agent:runs:{date}"))
+            self.assertEqual(cache.get(agent_budget._INFLIGHT_KEY), 0)
 
     def test_global_ceiling_reject_rolls_back_global_tick(self):
         # A run rejected AT the global ceiling must also roll its own tick
@@ -391,7 +418,9 @@ class AgentBudgetDefaultsTests(SimpleTestCase):
         fixed = datetime(2026, 11, 29, 23, 59, 30, tzinfo=timezone.utc)
         cache.clear()
         with mock.patch.object(agent_budget, "datetime") as m_dt, \
-                mock.patch.object(agent_budget, "AGENT_GLOBAL_DAILY_CEILING", 1):
+                mock.patch.multiple(agent_budget, AGENT_MAX_CONCURRENCY=3,
+                                    AGENT_DAILY_RUN_BUDGET=100,
+                                    AGENT_GLOBAL_DAILY_CEILING=1):
             m_dt.now.return_value = fixed
             with agent_budget.agent_run_slot("ip:9.9.9.9"):
                 pass
@@ -404,7 +433,9 @@ class AgentBudgetDefaultsTests(SimpleTestCase):
 
     def test_identity_budget_rejection_has_identity_scope(self):
         cache.clear()
-        with mock.patch.object(agent_budget, "AGENT_DAILY_RUN_BUDGET", 1):
+        with mock.patch.multiple(agent_budget, AGENT_MAX_CONCURRENCY=3,
+                                 AGENT_DAILY_RUN_BUDGET=1,
+                                 AGENT_GLOBAL_DAILY_CEILING=100):
             with agent_budget.agent_run_slot("ip:8.8.8.8"):
                 pass
             with self.assertRaises(agent_budget.BudgetExceeded) as ctx:

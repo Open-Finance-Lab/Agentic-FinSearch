@@ -207,7 +207,8 @@ def _safe_decr(key: str):
 def agent_run_slot(identity: str):
     """Reserve one agent run slot for ``identity`` or raise.
 
-    Order is load-bearing: concurrency is checked FIRST, so a concurrency
+    Order is load-bearing: read-only daily pre-checks first (steady-state
+    rejections touch no counter), then concurrency, so a concurrency
     rejection never increments (burns) the daily counters. On any daily
     rejection the in-flight slot taken in step (1) is released before
     raising. The in-flight slot is always released on exit via ``finally``;
@@ -223,6 +224,35 @@ def agent_run_slot(identity: str):
     date = _utc_date(now)
     global_key = f"agent:runs:{date}"
     identity_key = f"agent:runs:{date}:{identity}"
+    retry_after = seconds_until_utc_reset(now)
+
+    def global_full(runs):
+        logger.warning("agent_run_slot: global daily ceiling hit (%s, max %s)",
+                       runs, AGENT_GLOBAL_DAILY_CEILING)
+        return BudgetExceeded(
+            f"global daily ceiling reached (max {AGENT_GLOBAL_DAILY_CEILING})",
+            retry_after=retry_after, scope="global",
+        )
+
+    def identity_over(runs):
+        logger.warning("agent_run_slot: daily budget hit for %s (%s, max %s)",
+                       identity, runs, AGENT_DAILY_RUN_BUDGET)
+        return BudgetExceeded(
+            f"daily run budget reached for {identity} (max {AGENT_DAILY_RUN_BUDGET})",
+            retry_after=retry_after, scope="identity",
+        )
+
+    # (pre) read-only daily checks: the steady-state rejection (a full global
+    # ceiling, or an identity already at its budget) touches NO counter, not
+    # even the in-flight one, so repeated rejected calls can't crowd real runs
+    # into "busy" or blame a user for a full site. The atomic incr checks
+    # below still decide races at the exact edge.
+    global_now = cache.get(global_key) or 0
+    if global_now >= AGENT_GLOBAL_DAILY_CEILING:
+        raise global_full(global_now)
+    identity_now = cache.get(identity_key) or 0
+    if identity_now >= AGENT_DAILY_RUN_BUDGET:
+        raise identity_over(identity_now)
 
     # (1) concurrency — checked before any daily counter is touched. Refresh
     # the key's TTL on every acquire so an active server never lets the
@@ -244,20 +274,13 @@ def agent_run_slot(identity: str):
     # (2) per-identity daily budget — BEFORE the global counter, so an
     # identity hammering past its own budget never touches the shared ceiling
     # (not even a transient incr/decr that could wrongly reject someone else
-    # sitting right at the ceiling). Its counter is intentionally left
-    # incremented: it counts this identity's own over-budget attempts.
+    # sitting right at the ceiling). Only a request that raced past the
+    # read-only pre-check lands here; its tick is left in place (the counter
+    # just records that the identity hit its budget).
     identity_runs = _incr(identity_key, _DAILY_TTL)
     if identity_runs > AGENT_DAILY_RUN_BUDGET:
         _safe_decr(_INFLIGHT_KEY)
-        logger.warning(
-            "agent_run_slot: daily budget hit for %s (%s, max %s)",
-            identity, identity_runs, AGENT_DAILY_RUN_BUDGET,
-        )
-        raise BudgetExceeded(
-            f"daily run budget reached for {identity} "
-            f"(max {AGENT_DAILY_RUN_BUDGET})",
-            retry_after=seconds_until_utc_reset(now), scope="identity",
-        )
+        raise identity_over(identity_runs)
 
     # (3) global daily ceiling. On reject, roll back this run's global tick
     # (the counter sits AT the ceiling instead of inflating past it), its
@@ -268,14 +291,7 @@ def agent_run_slot(identity: str):
         _safe_decr(global_key)
         _safe_decr(identity_key)
         _safe_decr(_INFLIGHT_KEY)
-        logger.warning(
-            "agent_run_slot: global daily ceiling hit (%s, max %s)",
-            global_runs, AGENT_GLOBAL_DAILY_CEILING,
-        )
-        raise BudgetExceeded(
-            f"global daily ceiling reached (max {AGENT_GLOBAL_DAILY_CEILING})",
-            retry_after=seconds_until_utc_reset(now), scope="global",
-        )
+        raise global_full(global_runs)
 
     try:
         yield
