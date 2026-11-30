@@ -285,3 +285,22 @@ class TestPromptCacheMtimeInvalidation:
         pb = PromptBuilder(prompts_dir=str(tmp_path))
         assert "STABLE" in pb.build()
         assert "STABLE" in pb.build()
+
+
+class TestDiscordSiteSkill:
+    """The Concierge Discord bot always sends current_url=https://discord.com.
+
+    Without a dedicated skill it gets default_site.md, whose opt-in rules make
+    an instruction-following model ask permission before using market-data
+    tools. These tests use the REAL prompts dir so the shipped skill is covered.
+    """
+
+    def test_discord_gets_its_own_skill_not_default(self):
+        out = PromptBuilder().build(current_url="https://discord.com")
+        assert "ACTIVE CONTEXT: Discord" in out
+        assert "DEFAULT SITE BEHAVIOR" not in out
+
+    def test_lookalike_domain_still_gets_default(self):
+        out = PromptBuilder().build(current_url="https://notdiscord.com")
+        assert "DEFAULT SITE BEHAVIOR" in out
+        assert "ACTIVE CONTEXT: Discord" not in out
