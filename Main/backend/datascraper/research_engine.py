@@ -46,7 +46,8 @@ async def _call_planner(messages: list[dict], model: str | None = None):
             response_format={"type": "json_object"},
         )
     except Exception as exc:
-        # Some models (e.g. gpt-5-mini) reject temperature=0.0; retry without it
+        # Reasoning models such as gpt-6-luna accept only the default temperature
+        # and reject temperature=0.0; retry without it
         if "temperature" in str(exc).lower():
             logger.info(f"[RESEARCH] Model '{resolved_model}' rejected temperature=0.0, retrying with default")
             return await _planner_client.chat.completions.create(

@@ -1,6 +1,6 @@
 """
 URL Tools - Simple web scraping via requests + BeautifulSoup
-With smart compression using gpt-4o-mini
+With smart compression using the OpenAI utility model (models_config.UTILITY_MODEL)
 """
 
 import json
@@ -17,6 +17,7 @@ from openai import OpenAI
 from agents import function_tool
 
 from datascraper import ssrf_guard
+from datascraper.models_config import UTILITY_MODEL
 
 logger = logging.getLogger(__name__)
 
@@ -103,15 +104,17 @@ def _clean_text(text: str) -> str:
 
 
 def _smart_compress(text: str, url: str) -> str:
-    """Compress content using gpt-4o-mini."""
+    """Compress content using the OpenAI utility model (UTILITY_MODEL)."""
     if not client:
         return text[:15000] + "\n[Truncated: No OpenAI Key]"
 
     try:
         input_text = text[:60000] 
         
+        # gpt-6-luna (a reasoning model) rejects max_tokens and any non-default
+        # temperature; reasoning effort stays at the model default (probe P2).
         response = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model=UTILITY_MODEL,
             messages=[
                 {
                     "role": "system", 
@@ -128,10 +131,21 @@ def _smart_compress(text: str, url: str) -> str:
                 },
                 {"role": "user", "content": f"URL: {url}\n\nRAW CONTENT:\n{input_text}"}
             ],
-            max_tokens=6000,
-            temperature=0.3
+            max_completion_tokens=6000,
         )
-        compressed_text = response.choices[0].message.content
+        choice = response.choices[0]
+        finish = getattr(choice, "finish_reason", None)
+        compressed_text = choice.message.content or ""
+        if not compressed_text.strip():
+            # Reasoning can use the whole cap: "" with finish_reason=length and
+            # no exception. Keep the existing marker so smoke/log searches see it.
+            logger.warning(f"[SMART COMPRESSION] Empty reply for {url} (finish_reason={finish}); falling back to truncation")
+            return text[:15000] + f"\n[Compression failed: empty reply (finish_reason={finish})]"
+        if finish == "length":
+            # A cut-off summary still holds more facts per character than a raw
+            # 15,000-char cut, so keep it, but mark it.
+            logger.warning(f"[SMART COMPRESSION] Reply cut at token cap for {url} ({len(compressed_text)} chars kept)")
+            return compressed_text + "\n[Compression cut at token cap]"
         logger.info(f"[SMART COMPRESSION] Success for {url}. Reduced {len(text)} chars -> {len(compressed_text)} chars ({(len(compressed_text)/len(text))*100:.1f}%)")
         return compressed_text
     except Exception as e:

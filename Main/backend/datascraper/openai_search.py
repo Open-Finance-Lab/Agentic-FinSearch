@@ -21,6 +21,7 @@ load_dotenv(backend_dir / '.env')
 logger = logging.getLogger(__name__)
 
 from api.utils.llm_debug_logger import log_llm_payload
+from datascraper.models_config import UTILITY_MODEL
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
@@ -391,7 +392,7 @@ def prepare_search_prompt(user_query: str, preferred_domains: List[str] = None) 
 async def create_responses_api_search_async(
     user_query: str,
     message_history: List[Dict[str, str]],
-    model: str = "gpt-4o-mini",
+    model: str = UTILITY_MODEL,
     preferred_links: List[str] = None,
     stream: bool = False,
     user_timezone: str = None,
@@ -779,7 +780,7 @@ async def _stream_response_chunks(stream_response) -> AsyncGenerator[Tuple[str, 
 def create_responses_api_search(
     user_query: str,
     message_history: List[Dict[str, str]],
-    model: str = "gpt-4o-mini",
+    model: str = UTILITY_MODEL,
     preferred_links: List[str] = None,
     user_timezone: str = None,
     user_time: str = None
@@ -892,6 +893,7 @@ def is_responses_api_available(model: str) -> bool:
         "gpt-5",
         "gpt-5.1",
         "gpt-5.2",
+        "gpt-6",
         "o1-preview",
         "o1-mini",
         "o3",

@@ -17,7 +17,7 @@ load_dotenv(backend_dir / '.env')
 
 import sys
 sys.path.insert(0, str(backend_dir))
-from datascraper.models_config import get_model_config
+from datascraper.models_config import DEFAULT_MODEL, get_model_config
 
 from datascraper.url_tools import get_url_tools
 from datascraper.playwright_tools import get_playwright_tools
@@ -54,7 +54,7 @@ def _envelope_tool_output(tool: FunctionTool) -> FunctionTool:
 
     return replace(tool, on_invoke_tool=wrapped)
 
-USER_ONLY_MODELS = {"o3-mini", "o1-mini", "o1-preview", "gpt-5-mini", "gpt-5.4-nano"}
+USER_ONLY_MODELS = {"o3-mini", "o1-mini", "o1-preview"}
 
 
 async def _gemini_error_hook(response: httpx.Response):
@@ -84,7 +84,7 @@ async def _gemini_error_hook(response: httpx.Response):
 
 
 @asynccontextmanager
-async def create_fin_agent(model: str = "gpt-4o-mini",
+async def create_fin_agent(model: str = DEFAULT_MODEL,
                           system_prompt: Optional[str] = None,
                           current_url: Optional[str] = None,
                           user_input: Optional[str] = None,
@@ -97,7 +97,8 @@ async def create_fin_agent(model: str = "gpt-4o-mini",
     Create a financial agent with tools (URL scraping, SEC-EDGAR, filesystem).
 
     Args:
-        model: The OpenAI model to use (e.g., 'gpt-4o', 'o4-mini')
+        model: AF model id from MODELS_CONFIG (e.g., 'FinGPT', 'FinGPT-Light');
+               an unknown id is passed to the provider as a raw model name
         system_prompt: Custom system prompt (if None, uses default)
         current_url: Current webpage URL for context
         user_input: User's query
