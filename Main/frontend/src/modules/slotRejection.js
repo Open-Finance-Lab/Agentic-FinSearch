@@ -8,6 +8,9 @@ function slotRejectionMessage(status, body) {
     if (status === 429 && code === 'daily_budget') {
         return 'Daily agent run limit reached. It resets at 00:00 UTC.';
     }
+    if (status === 429 && code === 'daily_capacity') {
+        return 'FinSearch has reached its daily capacity. It resets at 00:00 UTC.';
+    }
     if (status === 503 && code === 'busy') {
         return 'FinSearch is busy right now. Please try again in a moment.';
     }

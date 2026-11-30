@@ -329,8 +329,9 @@ class AgentBudgetDefaultsTests(SimpleTestCase):
             ))
 
     def test_resolve_limits_malformed_knob_fails_closed_via_global_ceiling(self):
-        # A typo in ANY knob (concurrency included) kills runs through the
-        # global ceiling (429 daily cap), never concurrency=0 (503 "busy").
+        # A typo in ANY knob (concurrency included) zeroes the global ceiling,
+        # which trips the kill switch: agent_run_slot raises AgentsDisabled
+        # (503 agents_disabled), never a transient 503 "busy".
         for name in ("AGENT_MAX_CONCURRENCY", "AGENT_DAILY_RUN_BUDGET",
                      "AGENT_GLOBAL_DAILY_CEILING"):
             with self.subTest(name=name), \
@@ -376,6 +377,18 @@ class AgentBudgetDefaultsTests(SimpleTestCase):
                     pass
         cache.clear()
         self.assertEqual(ctx.exception.retry_after, 30)
+        self.assertEqual(ctx.exception.scope, "global")
+
+    def test_identity_budget_rejection_has_identity_scope(self):
+        cache.clear()
+        with mock.patch.object(agent_budget, "AGENT_DAILY_RUN_BUDGET", 1):
+            with agent_budget.agent_run_slot("ip:8.8.8.8"):
+                pass
+            with self.assertRaises(agent_budget.BudgetExceeded) as ctx:
+                with agent_budget.agent_run_slot("ip:8.8.8.8"):
+                    pass
+        cache.clear()
+        self.assertEqual(ctx.exception.scope, "identity")
 
     def test_any_zero_knob_disables_without_touching_counters(self):
         for name in ("AGENT_MAX_CONCURRENCY", "AGENT_DAILY_RUN_BUDGET",

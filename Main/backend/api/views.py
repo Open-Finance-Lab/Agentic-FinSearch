@@ -131,14 +131,17 @@ def _busy_response() -> JsonResponse:
     return resp
 
 
-def _daily_budget_response(retry_after=None) -> JsonResponse:
+def _daily_budget_response(retry_after=None, scope=None) -> JsonResponse:
     """429 for a daily-cap rejection: it lasts until 00:00 UTC, not 30s, so
-    Retry-After points at the reset and well-behaved clients stop retrying."""
-    resp = JsonResponse(
-        {'error': 'daily_budget',
-         'message': 'Daily agent run limit reached; resets at 00:00 UTC.'},
-        status=429,
-    )
+    Retry-After points at the reset and well-behaved clients stop retrying.
+    The global ceiling gets its own code so a user isn't told it's their quota."""
+    if scope == 'global':
+        body = {'error': 'daily_capacity',
+                'message': 'FinSearch has reached its daily capacity; resets at 00:00 UTC.'}
+    else:
+        body = {'error': 'daily_budget',
+                'message': 'Daily agent run limit reached; resets at 00:00 UTC.'}
+    resp = JsonResponse(body, status=429)
     resp['Retry-After'] = str(retry_after or seconds_until_utc_reset())
     return resp
 
@@ -158,7 +161,8 @@ def _slot_rejected_response(exc: Exception) -> JsonResponse:
     if isinstance(exc, AgentsDisabled):
         return _disabled_response()
     if isinstance(exc, BudgetExceeded):
-        return _daily_budget_response(getattr(exc, 'retry_after', None))
+        return _daily_budget_response(getattr(exc, 'retry_after', None),
+                                      getattr(exc, 'scope', None))
     return _busy_response()
 
 

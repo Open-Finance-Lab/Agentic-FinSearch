@@ -38,11 +38,16 @@ class BudgetExceeded(Exception):
 
     ``retry_after`` is the seconds until the counters that rejected the run
     roll over, measured from the same clock read that chose the day's key, so
-    a rejection at 23:59:59 can't be told to wait a whole day."""
+    a rejection at 23:59:59 can't be told to wait a whole day.
 
-    def __init__(self, *args, retry_after=None):
+    ``scope`` is ``"global"`` (community-wide ceiling: nothing this caller
+    did) or ``"identity"`` (this caller's own daily budget), so the response
+    doesn't blame a user for a site-wide cap."""
+
+    def __init__(self, *args, retry_after=None, scope=None):
         super().__init__(*args)
         self.retry_after = retry_after
+        self.scope = scope
 
 
 class ConcurrencyExceeded(Exception):
@@ -69,6 +74,9 @@ class AgentsDisabled(BudgetExceeded):
 #     lock everyone out until 00:00 UTC. A capped outage beats an uncapped bill.
 #   * The per-identity budget is per IP, so a group demo behind one NAT (lab
 #     Wi-Fi, classroom) shares 30 runs: raise AGENT_DAILY_RUN_BUDGET for it.
+#     The Discord Concierge calls over loopback with no client IP, so ALL its
+#     users share one bucket too (observed: ~3 agent runs in 9 days, 2026-11).
+#     Per-user tokens would give each caller its own identity.
 DEFAULT_MAX_CONCURRENCY = 3
 DEFAULT_DAILY_RUN_BUDGET = 30
 DEFAULT_GLOBAL_DAILY_CEILING = 200
@@ -254,7 +262,7 @@ def agent_run_slot(identity: str):
         )
         raise BudgetExceeded(
             f"global daily ceiling reached (max {AGENT_GLOBAL_DAILY_CEILING})",
-            retry_after=seconds_until_utc_reset(now),
+            retry_after=seconds_until_utc_reset(now), scope="global",
         )
 
     # (3) per-identity daily budget.
@@ -272,7 +280,7 @@ def agent_run_slot(identity: str):
         raise BudgetExceeded(
             f"daily run budget reached for {identity} "
             f"(max {AGENT_DAILY_RUN_BUDGET})",
-            retry_after=seconds_until_utc_reset(now),
+            retry_after=seconds_until_utc_reset(now), scope="identity",
         )
 
     try:

@@ -73,15 +73,20 @@ def _busy_response() -> JsonResponse:
     return resp
 
 
-def _daily_budget_response(retry_after=None) -> JsonResponse:
+def _daily_budget_response(retry_after=None, scope=None) -> JsonResponse:
     """OpenAI-style 429 for a daily-cap rejection. It lasts until 00:00 UTC,
     so Retry-After points at the reset. Stock OpenAI SDKs ignore Retry-After
     over 60s and still retry twice; accepted, since rejected attempts only
-    bump the caller's own identity counter."""
+    bump the caller's own identity counter. The global ceiling gets its own
+    code so a caller isn't told it's their quota."""
+    if scope == 'global':
+        message, code = ('FinSearch has reached its daily capacity; resets at 00:00 UTC.',
+                         'daily_capacity_exceeded')
+    else:
+        message, code = ('Daily agent run limit reached; resets at 00:00 UTC.',
+                         'daily_budget_exceeded')
     resp = JsonResponse(
-        {'error': {'message': 'Daily agent run limit reached; resets at 00:00 UTC.',
-                   'type': 'requests',
-                   'code': 'daily_budget_exceeded'}},
+        {'error': {'message': message, 'type': 'requests', 'code': code}},
         status=429,
     )
     resp['Retry-After'] = str(retry_after or seconds_until_utc_reset())
@@ -104,7 +109,8 @@ def _slot_rejected_response(exc: Exception) -> JsonResponse:
     if isinstance(exc, AgentsDisabled):
         return _disabled_response()
     if isinstance(exc, BudgetExceeded):
-        return _daily_budget_response(getattr(exc, 'retry_after', None))
+        return _daily_budget_response(getattr(exc, 'retry_after', None),
+                                      getattr(exc, 'scope', None))
     return _busy_response()
 
 

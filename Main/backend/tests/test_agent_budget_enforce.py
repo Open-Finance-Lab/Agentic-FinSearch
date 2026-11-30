@@ -122,6 +122,16 @@ class TestNonStreamSlotReject(SimpleTestCase):
             resp = views.adv_response(req)
         _assert_daily_budget(self, resp)
 
+    def test_global_ceiling_gets_capacity_code_not_user_quota(self):
+        req = self._req('/get_chat_response/')
+        with patch('api.views.agent_run_slot',
+                   _rejecting_slot(BudgetExceeded(retry_after=5, scope='global'))), \
+             patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'):
+            resp = views.chat_response(req)
+        self.assertEqual(resp.status_code, 429)
+        self.assertEqual(json.loads(resp.content)['error'], 'daily_capacity')
+
     def test_chat_response_503_disabled_without_retry_after(self):
         # Kill switch: a distinct 503 with no midnight Retry-After.
         req = self._req('/get_chat_response/')

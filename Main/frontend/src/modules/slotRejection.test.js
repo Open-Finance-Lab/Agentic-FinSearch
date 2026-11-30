@@ -6,6 +6,12 @@ describe('slotRejectionMessage', () => {
         expect(slotRejectionMessage(429, { error: 'daily_budget' })).toContain('00:00 UTC');
     });
 
+    test('global ceiling 429 is site capacity, not the user quota', () => {
+        const msg = slotRejectionMessage(429, { error: 'daily_capacity' });
+        expect(msg).toContain('capacity');
+        expect(msg).not.toContain('limit reached');
+    });
+
     test('concurrency 503 says busy', () => {
         expect(slotRejectionMessage(503, { error: 'busy' })).toContain('busy');
     });
