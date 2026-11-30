@@ -287,20 +287,48 @@ class TestPromptCacheMtimeInvalidation:
         assert "STABLE" in pb.build()
 
 
-class TestDiscordSiteSkill:
-    """The Concierge Discord bot always sends current_url=https://discord.com.
+class TestDiscordBotChannel:
+    """Concierge (the Discord bot) always sends current_url=https://discord.com.
 
-    Without a dedicated skill it gets default_site.md, whose opt-in rules make
-    an instruction-following model ask permission before using market-data
-    tools. These tests use the REAL prompts dir so the shipped skill is covered.
+    The bot prompt is keyed on that exact URL, not on the domain, so an
+    extension user viewing a Discord page keeps the normal page-first
+    default. These tests use the REAL prompts dir so the shipped prompt is
+    covered.
     """
 
-    def test_discord_gets_its_own_skill_not_default(self):
+    def test_bot_url_gets_bot_prompt_not_default(self):
         out = PromptBuilder().build(current_url="https://discord.com")
         assert "ACTIVE CONTEXT: Discord" in out
         assert "DEFAULT SITE BEHAVIOR" not in out
+
+    @pytest.mark.parametrize("url", [
+        "https://discord.com/channels/123/456",
+        "https://discord.com/",
+        "https://ptb.discord.com/channels/1/2",
+    ])
+    def test_extension_user_on_discord_gets_default(self, url):
+        out = PromptBuilder().build(current_url=url)
+        assert "DEFAULT SITE BEHAVIOR" in out
+        assert "ACTIVE CONTEXT: Discord" not in out
 
     def test_lookalike_domain_still_gets_default(self):
         out = PromptBuilder().build(current_url="https://notdiscord.com")
         assert "DEFAULT SITE BEHAVIOR" in out
         assert "ACTIVE CONTEXT: Discord" not in out
+
+    def test_bot_is_not_told_to_suggest_research_mode(self):
+        # Research mode does not exist in Discord; the generic USER CONTEXT
+        # line would contradict the bot prompt
+        bot = PromptBuilder().build(current_url="https://discord.com")
+        assert "suggest Research mode" not in bot
+        page = PromptBuilder().build(current_url="https://discord.com/channels/1/2")
+        assert "suggest Research mode" in page
+
+    def test_concierge_still_sends_the_bot_url(self):
+        from mcp_client.prompt_builder import DISCORD_BOT_URL
+
+        client = (Path(__file__).resolve().parents[3]
+                  / "Concierge" / "concierge" / "finsearch_client.py")
+        if not client.exists():
+            pytest.skip("Concierge is not in this checkout")
+        assert f'"current_url": "{DISCORD_BOT_URL}"' in client.read_text(encoding="utf-8")

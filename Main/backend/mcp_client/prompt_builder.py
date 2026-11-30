@@ -5,7 +5,8 @@ Loads prompt files from Main/backend/prompts/ and assembles the final
 system prompt based on the user's current site context.
 
 Assembly rule:
-    final = core.md + (matched site skill OR default_site.md) + time context + system override
+    final = core.md + (channel prompt OR matched site skill OR default_site.md)
+            + time context + system override
 """
 
 import logging
@@ -72,6 +73,19 @@ def wrap_untrusted_context(content: str) -> str:
     return f"{USER_CONTEXT_OPEN}\n{safe}\n{USER_CONTEXT_CLOSE}"
 
 
+# Prompts for non-browser clients, keyed on the exact current_url each one
+# sends. Concierge (the FinSearch Discord bot) sends exactly
+# "https://discord.com" (Concierge/concierge/finsearch_client.py). A browser
+# never reports an http(s) URL with an empty path, so an extension user
+# viewing a Discord page (https://discord.com/channels/..., or
+# https://discord.com/ on the landing page) never matches and gets
+# default_site.md like any other page. Keying the bot prompt on the domain
+# instead told those users there was no page to read and that Research mode
+# was unavailable.
+DISCORD_BOT_URL = "https://discord.com"
+_CHANNEL_PROMPTS = {DISCORD_BOT_URL: "channels/discord_bot.md"}
+
+
 # Marker in core.md where the shared security fragment is spliced in.
 # The fragment lives in prompts/_security.md so datascraper.py and
 # PromptBuilder both read the same source.
@@ -118,23 +132,33 @@ class PromptBuilder:
         core = self._inject_security_fragment(core)
         parts.append(core)
 
-        # 2. Site skill OR default — mutually exclusive
+        # 2. Channel prompt OR site skill OR default — mutually exclusive
         domain = self._extract_domain(current_url)
-        site_prompt = self._match_site(domain) if domain else None
+        channel_file = _CHANNEL_PROMPTS.get(current_url or "")
+        site_prompt = None if channel_file else (self._match_site(domain) if domain else None)
 
-        if site_prompt:
+        if channel_file:
+            parts.append(self._load_prompt(channel_file))
+            logger.info("[PromptBuilder] Matched channel prompt: %s", channel_file)
+        elif site_prompt:
             parts.append(site_prompt)
             logger.info("[PromptBuilder] Matched site skill for domain: %s", domain)
         else:
             parts.append(self._load_prompt("default_site.md"))
             logger.info("[PromptBuilder] Using default site prompt (domain: %s)", domain or "none")
 
-        # User context block (URL + domain)
+        # User context block (URL + domain). Channel clients have no Research
+        # mode to suggest, so they must not be told to offer it.
         if current_url and domain:
+            external = (
+                "For external links, say briefly that you cannot open them."
+                if channel_file
+                else "For external domains, decline and suggest Research mode."
+            )
             parts.append(
                 f"USER CONTEXT:\n- Current URL: {current_url}\n- Active Domain: {domain}\n\n"
                 f"IMPORTANT: You may ONLY scrape/interact with URLs within {domain}. "
-                "For external domains, decline and suggest Research mode."
+                + external
             )
 
         # 3. Time context

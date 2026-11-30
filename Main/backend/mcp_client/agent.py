@@ -265,12 +265,17 @@ async def create_fin_agent(model: str = DEFAULT_MODEL,
 
     # Output-protocol tools (e.g. report_claim) live in a separate prompt
     # section and are deliberately not in scope here.
+    # The last sentence overrides tool names in core.md and the site skills:
+    # the planner attaches a per-skill subset, and calling a named-but-not-
+    # attached tool aborts the run (openai-agents raises ModelBehaviorError).
     if tools_attached:
         tool_names = ", ".join(allowed_tools)
         instructions += (
             f"\n\nTOOL SCOPE: For this request, the only data-gathering "
             f"tools available to you are: {tool_names}. Other tools listed "
-            f"in the AVAILABLE TOOLS catalog are not attached to this run."
+            f"in the AVAILABLE TOOLS catalog are not attached to this run. "
+            f"If any instruction above names a tool that is not in this "
+            f"list, do not call it; use the closest tool in this list instead."
         )
 
     # Axiom claim-reporting tool is a session-bound logging hook, not a

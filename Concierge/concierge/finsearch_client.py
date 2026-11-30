@@ -158,6 +158,9 @@ class FinSearchClient:
         payload = {
             "question": question, "session_id": session_id, "models": self._model,
             "is_advanced": "false", "use_memory": "true",
+            # The backend picks the Discord-bot prompt on this exact string
+            # (prompt_builder.DISCORD_BOT_URL); a browser never sends an empty
+            # path, so extension users on discord.com keep the page prompt.
             "current_url": "https://discord.com",
             "user_timezone": user_timezone, "user_time": user_time,
         }

@@ -1,5 +1,7 @@
 """Pins for gpt-6-luna swap decisions: each guards a choice that is easy to undo by accident."""
 import asyncio
+import re
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -83,24 +85,71 @@ def test_planner_does_not_retry_unrelated_errors(monkeypatch):
     assert Boom.calls == 1
 
 
-def test_site_skills_only_name_real_tools():
-    # Luna follows prompts literally: a site skill that names a tool that is not registered
-    # (e.g. the fictional search_filings) makes it call a tool that does not exist
-    import re
-    from pathlib import Path
+_PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
+# snake_case identifiers: a tool name with any verb (fetch_quote, list_filings), not
+# just the get_/search_ prefixes
+_IDENT = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+# snake_case words a site prompt may use that are not tool names
+_NON_TOOL_WORDS: set[str] = set()
 
+
+def _site_prompts():
+    # gitignored CLAUDE*.md notes (claude-mem) live beside the prompts; they are not prompts
+    files = sorted(p for d in ("sites", "channels") for p in (_PROMPTS / d).glob("*.md")
+                   if not p.name.startswith("CLAUDE"))
+    assert len(files) >= 4, files
+    return files + [_PROMPTS / "default_site.md"]  # same literal-follow risk on no-skill domains
+
+
+def _named(path):
+    return set(_IDENT.findall(path.read_text(encoding="utf-8")))
+
+
+def test_site_prompts_only_name_real_tools():
+    # Luna follows prompts literally: a site prompt that names a tool that is not registered
+    # (e.g. the fictional search_filings) makes it call a tool that does not exist
     from planner.skills._catalog import READ_ONLY_DATA_TOOLS
 
-    prompts = Path(__file__).resolve().parent.parent / "prompts"
-    sites = sorted((prompts / "sites").glob("*.md"))
-    assert sites
-    sites.append(prompts / "default_site.md")  # same literal-follow risk on every no-skill domain
-    pattern = re.compile(r"\b(?:get|search|analyze|lookup|validate|query)_[a-z0-9_]+\b")
     bad = [f"{p.name}: {tok}"
-           for p in sites
-           for tok in sorted(set(pattern.findall(p.read_text(encoding="utf-8"))))
-           if tok not in READ_ONLY_DATA_TOOLS]
+           for p in _site_prompts()
+           for tok in sorted(_named(p))
+           if tok not in READ_ONLY_DATA_TOOLS and tok not in _NON_TOOL_WORDS]
     assert bad == []
+
+
+def test_site_prompts_only_name_tools_every_skill_attaches():
+    # The planner attaches a per-skill subset (technical_analysis: TradingView tools and
+    # calculate only). A site prompt that names a tool outside that subset makes luna call a
+    # tool that is not attached, and openai-agents aborts the run with ModelBehaviorError.
+    # Site prompts point at the per-request AVAILABLE TOOLS list instead.
+    from planner.skills._catalog import READ_ONLY_DATA_TOOLS
+    from planner.skills.registry import SkillRegistry
+
+    attached = [set(s.tools_allowed) for s in SkillRegistry().skills if s.tools_allowed]
+    always = set.intersection(*attached)
+    bad = [f"{p.name}: {tok}"
+           for p in _site_prompts()
+           for tok in sorted(_named(p) & set(READ_ONLY_DATA_TOOLS))
+           if tok not in always]
+    assert bad == []
+
+
+def test_tool_scope_overrides_tools_named_elsewhere():
+    # core.md names tools in its general rules (e.g. get_stock_history); TOOL SCOPE must tell
+    # the model not to call one that this request did not attach
+    from mcp_client.agent import create_fin_agent
+
+    async def run():
+        env = {"OPENAI_API_KEY": "test-key", "GOOGLE_API_KEY": ""}
+        with patch.dict("os.environ", env, clear=False), \
+                patch("mcp_client.agent.get_global_mcp_manager", return_value=None):
+            async with create_fin_agent(model="FinGPT-Light", allowed_tools=["calculate"]) as agent:
+                return agent.instructions
+
+    instructions = asyncio.run(run())
+    scope = instructions[instructions.index("TOOL SCOPE:"):]
+    assert "calculate" in scope
+    assert "names a tool that is not in this list, do not call it" in scope
 
 
 def test_default_site_does_not_gate_tools_on_opt_in():

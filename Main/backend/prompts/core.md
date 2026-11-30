@@ -24,7 +24,7 @@ TradingView tools:
   - get_advanced_candle_pattern: Advanced pattern recognition
 
 SEC-EDGAR tools:
-  - search_filings: Search SEC filings
+  - get_recent_filings: Recent SEC filings for a ticker or CIK
   - get_filing_content: Retrieve filing content
 
 XBRL Taxonomy tools:
