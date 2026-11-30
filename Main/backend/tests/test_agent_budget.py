@@ -272,3 +272,30 @@ class AgentBudgetTests(SimpleTestCase):
                 with agent_budget.agent_run_slot("ip:3.3.3.3"):
                     pass
         m_touch.assert_any_call(agent_budget._INFLIGHT_KEY, agent_budget._INFLIGHT_TTL)
+
+
+class AgentBudgetDefaultsTests(SimpleTestCase):
+    """The shipped defaults ARE the prod limits (prod sets no AGENT_* env).
+
+    The extension bakes the coarse-gate bearer key into its public bundle, so
+    anyone who installs it holds the key, and a rotating proxy pool sidesteps
+    the per-identity budget. The global daily ceiling is therefore the real
+    spend cap; keep it near observed use, not 1000x above it. Raise it per
+    deploy via env (e.g. a demo day), never by bumping the default.
+    """
+
+    def test_global_daily_ceiling_default_is_conservative(self):
+        self.assertLessEqual(agent_budget.DEFAULT_GLOBAL_DAILY_CEILING, 200)
+
+    def test_per_identity_budget_default_is_below_global(self):
+        self.assertLess(agent_budget.DEFAULT_DAILY_RUN_BUDGET,
+                        agent_budget.DEFAULT_GLOBAL_DAILY_CEILING)
+
+    def test_module_values_use_defaults_when_env_unset(self):
+        import os
+        if "AGENT_GLOBAL_DAILY_CEILING" not in os.environ:
+            self.assertEqual(agent_budget.AGENT_GLOBAL_DAILY_CEILING,
+                             agent_budget.DEFAULT_GLOBAL_DAILY_CEILING)
+        if "AGENT_DAILY_RUN_BUDGET" not in os.environ:
+            self.assertEqual(agent_budget.AGENT_DAILY_RUN_BUDGET,
+                             agent_budget.DEFAULT_DAILY_RUN_BUDGET)

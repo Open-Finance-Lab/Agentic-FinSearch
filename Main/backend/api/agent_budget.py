@@ -40,10 +40,19 @@ class ConcurrencyExceeded(Exception):
     """Too many agent runs are in flight at once."""
 
 
+# Prod sets no AGENT_* env, so these defaults ARE the production limits.
+# The global ceiling is the real spend cap: the coarse-gate bearer key ships in
+# the public extension bundle, and a rotating proxy pool sidesteps the
+# per-identity budget (seen in prod logs, 2026-11). Observed use is a handful of
+# runs per week, so 200/day leaves ample headroom for demos while bounding a
+# leaked-key bill. Raise per deploy via env for a known event; don't bump these.
+DEFAULT_DAILY_RUN_BUDGET = 30
+DEFAULT_GLOBAL_DAILY_CEILING = 200
+
 # Read at module level so tests can monkeypatch the module attributes.
 AGENT_MAX_CONCURRENCY = int(os.getenv("AGENT_MAX_CONCURRENCY", "3"))
-AGENT_DAILY_RUN_BUDGET = int(os.getenv("AGENT_DAILY_RUN_BUDGET", "100"))
-AGENT_GLOBAL_DAILY_CEILING = int(os.getenv("AGENT_GLOBAL_DAILY_CEILING", "2000"))
+AGENT_DAILY_RUN_BUDGET = int(os.getenv("AGENT_DAILY_RUN_BUDGET", str(DEFAULT_DAILY_RUN_BUDGET)))
+AGENT_GLOBAL_DAILY_CEILING = int(os.getenv("AGENT_GLOBAL_DAILY_CEILING", str(DEFAULT_GLOBAL_DAILY_CEILING)))
 
 _INFLIGHT_KEY = "agent:inflight"
 # Comfortably longer than any single agent run / SSE stream. Refreshed on every
