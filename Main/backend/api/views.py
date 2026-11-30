@@ -52,7 +52,9 @@ from datascraper.session_key import derive_conversation_key
 from datascraper import ssrf_guard
 
 from api.auth import require_bearer_auth
-from api.agent_budget import agent_run_slot, BudgetExceeded, ConcurrencyExceeded
+from api.agent_budget import (
+    agent_run_slot, BudgetExceeded, ConcurrencyExceeded, seconds_until_utc_reset,
+)
 from api.identity import get_request_identity
 from api.request_params import MalformedJSONBody, merged_params
 
@@ -115,9 +117,10 @@ def _get_session_id(request: HttpRequest) -> str:
 
 
 def _busy_response() -> JsonResponse:
-    """503 for an agent concurrency/daily-budget rejection (HARD limit).
+    """503 for an agent concurrency rejection (HARD limit).
 
-    Root-C.3: agent_run_slot raised ConcurrencyExceeded or BudgetExceeded.
+    Root-C.3: agent_run_slot raised ConcurrencyExceeded (daily caps go to
+    _daily_budget_response instead).
     Returns a 503 + Retry-After so clients back off instead of hammering the
     LLM. Always RETURN this (never raise) so the slot rejection is not masked
     by a view's generic 500 handler.
@@ -125,6 +128,25 @@ def _busy_response() -> JsonResponse:
     resp = JsonResponse({'error': 'busy'}, status=503)
     resp['Retry-After'] = '30'
     return resp
+
+
+def _daily_budget_response() -> JsonResponse:
+    """429 for a daily-cap rejection: it lasts until 00:00 UTC, not 30s, so
+    Retry-After points at the reset instead of inviting retries all day."""
+    resp = JsonResponse(
+        {'error': 'daily_budget',
+         'message': 'Daily agent run limit reached; resets at 00:00 UTC.'},
+        status=429,
+    )
+    resp['Retry-After'] = str(seconds_until_utc_reset())
+    return resp
+
+
+def _slot_rejected_response(exc: Exception) -> JsonResponse:
+    """Map an agent_run_slot rejection to its response (always RETURN it)."""
+    if isinstance(exc, BudgetExceeded):
+        return _daily_budget_response()
+    return _busy_response()
 
 
 def _rate_limit_period_seconds() -> int:
@@ -336,8 +358,8 @@ def chat_response(request: HttpRequest) -> JsonResponse:
 
                     except Exception as e:
                         responses[model] = f"Error: {_safe_error_message(e, f'model {model}')}"
-        except (ConcurrencyExceeded, BudgetExceeded):
-            return _busy_response()
+        except (ConcurrencyExceeded, BudgetExceeded) as exc:
+            return _slot_rejected_response(exc)
 
         stats = context_mgr.get_session_stats(session_id)
 
@@ -459,8 +481,8 @@ def adv_response(request: HttpRequest) -> JsonResponse:
 
                     except Exception as e:
                         responses[model] = f"Error: {_safe_error_message(e, f'model {model}')}"
-        except (ConcurrencyExceeded, BudgetExceeded):
-            return _busy_response()
+        except (ConcurrencyExceeded, BudgetExceeded) as exc:
+            return _slot_rejected_response(exc)
 
         try:
             xbrl_sources = build_xbrl_sources(session_id, request.build_absolute_uri)
@@ -523,8 +545,8 @@ def chat_response_stream(request: HttpRequest) -> StreamingHttpResponse:
         slot_cm = agent_run_slot(get_request_identity(request))
         try:
             slot_cm.__enter__()
-        except (ConcurrencyExceeded, BudgetExceeded):
-            return _busy_response()
+        except (ConcurrencyExceeded, BudgetExceeded) as exc:
+            return _slot_rejected_response(exc)
 
         session_id = _get_session_id(request)
 
@@ -718,8 +740,8 @@ def adv_response_stream(request: HttpRequest) -> StreamingHttpResponse:
         slot_cm = agent_run_slot(get_request_identity(request))
         try:
             slot_cm.__enter__()
-        except (ConcurrencyExceeded, BudgetExceeded):
-            return _busy_response()
+        except (ConcurrencyExceeded, BudgetExceeded) as exc:
+            return _slot_rejected_response(exc)
 
         session_id = _get_session_id(request)
 

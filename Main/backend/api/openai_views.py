@@ -21,7 +21,9 @@ from django_ratelimit import ALL
 from django_ratelimit.decorators import ratelimit
 
 from api.auth import authenticate_request as _authenticate_request
-from api.agent_budget import agent_run_slot, BudgetExceeded, ConcurrencyExceeded
+from api.agent_budget import (
+    agent_run_slot, BudgetExceeded, ConcurrencyExceeded, seconds_until_utc_reset,
+)
 from api.identity import get_request_identity
 from datascraper import datascraper as ds
 from datascraper.url_tools import _scrape_url_impl as scrape_url
@@ -53,7 +55,7 @@ def _safe_error_message(exception: Exception, context: str = "") -> str:
 
 
 def _busy_response() -> JsonResponse:
-    """OpenAI-style 503 for an agent concurrency/daily-budget rejection.
+    """OpenAI-style 503 for an agent concurrency rejection.
 
     P0 Root-C.3: /v1 drives a full agent run and must honor the SAME global
     concurrency + daily caps the other agent views enforce via agent_run_slot.
@@ -68,6 +70,26 @@ def _busy_response() -> JsonResponse:
     )
     resp['Retry-After'] = '30'
     return resp
+
+
+def _daily_budget_response() -> JsonResponse:
+    """OpenAI-style 429 for a daily-cap rejection. It lasts until 00:00 UTC,
+    so Retry-After points at the reset rather than inviting 30s retries."""
+    resp = JsonResponse(
+        {'error': {'message': 'Daily agent run limit reached; resets at 00:00 UTC.',
+                   'type': 'requests',
+                   'code': 'daily_budget_exceeded'}},
+        status=429,
+    )
+    resp['Retry-After'] = str(seconds_until_utc_reset())
+    return resp
+
+
+def _slot_rejected_response(exc: Exception) -> JsonResponse:
+    """Map an agent_run_slot rejection to its response (always RETURN it)."""
+    if isinstance(exc, BudgetExceeded):
+        return _daily_budget_response()
+    return _busy_response()
 
 
 def _get_api_session_id(request: HttpRequest, user_id: Optional[str] = None) -> str:
@@ -340,8 +362,8 @@ def _handle_sync(context_mgr, integration, session_id, question, messages, model
                         user_timezone=meta.user_timezone,
                         user_time=meta.user_time
                     )
-        except (ConcurrencyExceeded, BudgetExceeded):
-            return _busy_response()
+        except (ConcurrencyExceeded, BudgetExceeded) as exc:
+            return _slot_rejected_response(exc)
 
         # Record response in context
         response_time_ms = int((time.time() - start_time) * 1000)

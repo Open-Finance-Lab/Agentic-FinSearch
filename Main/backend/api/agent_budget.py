@@ -25,7 +25,7 @@ Three independent ceilings are enforced per run, in a fixed order so a
 import logging
 import os
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from django.core.cache import cache
 
@@ -40,19 +40,50 @@ class ConcurrencyExceeded(Exception):
     """Too many agent runs are in flight at once."""
 
 
-# Prod sets no AGENT_* env, so these defaults ARE the production limits.
-# The global ceiling is the real spend cap: the coarse-gate bearer key ships in
-# the public extension bundle, and a rotating proxy pool sidesteps the
-# per-identity budget (seen in prod logs, 2026-11). Observed use is a handful of
-# runs per week, so 200/day leaves ample headroom for demos while bounding a
-# leaked-key bill. Raise per deploy via env for a known event; don't bump these.
+# Prod sets no AGENT_* env (verified 2026-11-29), so these defaults ARE the
+# production limits. The global ceiling is the real spend cap: the coarse-gate
+# bearer key ships in the public extension bundle, and a rotating proxy pool
+# sidesteps the per-identity budget (seen in prod logs, 2026-11). Observed use
+# is a handful of runs per week, so 200/day bounds a leaked-key bill with ample
+# headroom. Raise per deploy via env for a known event; don't bump these.
+#
+# Accepted trade-offs (until per-user tokens replace the shared key):
+#   * An abuser with the key and a few IPs can exhaust the global ceiling and
+#     lock everyone out until 00:00 UTC. A capped outage beats an uncapped bill.
+#   * The per-identity budget is per IP, so a group demo behind one NAT (lab
+#     Wi-Fi, classroom) shares 30 runs: raise AGENT_DAILY_RUN_BUDGET for it.
+DEFAULT_MAX_CONCURRENCY = 3
 DEFAULT_DAILY_RUN_BUDGET = 30
 DEFAULT_GLOBAL_DAILY_CEILING = 200
 
+
+def _env_int(name: str, default: int) -> int:
+    """Read a non-negative int knob from env, falling back to ``default``.
+
+    ``0`` is valid and acts as a kill switch (every run is rejected). A blank
+    or malformed value logs a warning and uses the default instead of raising
+    at import (which would take down every worker importing views)."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+        if value < 0:
+            raise ValueError
+        return value
+    except ValueError:
+        logger.warning("%s=%r is not a non-negative integer; using default %s", name, raw, default)
+        return default
+
+
 # Read at module level so tests can monkeypatch the module attributes.
-AGENT_MAX_CONCURRENCY = int(os.getenv("AGENT_MAX_CONCURRENCY", "3"))
-AGENT_DAILY_RUN_BUDGET = int(os.getenv("AGENT_DAILY_RUN_BUDGET", str(DEFAULT_DAILY_RUN_BUDGET)))
-AGENT_GLOBAL_DAILY_CEILING = int(os.getenv("AGENT_GLOBAL_DAILY_CEILING", str(DEFAULT_GLOBAL_DAILY_CEILING)))
+AGENT_MAX_CONCURRENCY = _env_int("AGENT_MAX_CONCURRENCY", DEFAULT_MAX_CONCURRENCY)
+AGENT_DAILY_RUN_BUDGET = _env_int("AGENT_DAILY_RUN_BUDGET", DEFAULT_DAILY_RUN_BUDGET)
+AGENT_GLOBAL_DAILY_CEILING = _env_int("AGENT_GLOBAL_DAILY_CEILING", DEFAULT_GLOBAL_DAILY_CEILING)
+logger.info(
+    "agent budget limits: concurrency=%s per_identity_daily=%s global_daily=%s",
+    AGENT_MAX_CONCURRENCY, AGENT_DAILY_RUN_BUDGET, AGENT_GLOBAL_DAILY_CEILING,
+)
 
 _INFLIGHT_KEY = "agent:inflight"
 # Comfortably longer than any single agent run / SSE stream. Refreshed on every
@@ -65,6 +96,16 @@ _DAILY_TTL = 60 * 60 * 26  # ~26h, so a UTC-day counter outlives its day
 
 def _utc_date() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def seconds_until_utc_reset() -> int:
+    """Seconds until the daily counters roll over (next 00:00 UTC), min 1.
+
+    Used as Retry-After on a BudgetExceeded rejection so clients don't retry a
+    daily cap every 30s (each retry would also bump the identity counter)."""
+    now = datetime.now(timezone.utc)
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(1, int((midnight - now).total_seconds()))
 
 
 def _incr(key: str, ttl: int) -> int:

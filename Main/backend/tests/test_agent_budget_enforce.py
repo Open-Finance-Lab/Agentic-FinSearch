@@ -8,6 +8,7 @@ formerly the 5th view, was deleted in Tier 3 phase 1 — zero consumers.)
 SimpleTestCase, no DB (signed_cookies session). From Main/backend:
     uv run python manage.py test tests.test_agent_budget_enforce -v 2
 """
+import json
 import os
 from importlib import import_module
 from unittest.mock import patch, MagicMock
@@ -58,6 +59,12 @@ async def _midstream_raise_gen():
     raise RuntimeError("midstream boom")
 
 
+def _assert_daily_budget(tc, resp):
+    tc.assertEqual(resp.status_code, 429)
+    tc.assertEqual(resp['Retry-After'], '4321')
+    tc.assertEqual(json.loads(resp.content)['error'], 'daily_budget')
+
+
 class TestNonStreamSlotReject(SimpleTestCase):
     """Non-stream agent views must return 503 (not 500) when the slot is
     rejected. A session is attached so _get_session_id (which runs before
@@ -94,14 +101,16 @@ class TestNonStreamSlotReject(SimpleTestCase):
             resp = views.adv_response(req)
         self._assert_busy(resp)
 
-    def test_chat_response_503_on_budget_exceeded(self):
-        # BudgetExceeded variant: daily cap, same 503 contract.
+    def test_chat_response_429_on_budget_exceeded(self):
+        # Daily cap is NOT transient: 429 with Retry-After at the UTC reset,
+        # so clients stop retrying every 30s.
         req = self._req('/get_chat_response/')
         with patch('api.views.agent_run_slot', _rejecting_slot(BudgetExceeded())), \
              patch('api.views.get_context_manager'), \
-             patch('api.views.get_context_integration'):
+             patch('api.views.get_context_integration'), \
+             patch('api.views.seconds_until_utc_reset', return_value=4321):
             resp = views.chat_response(req)
-        self._assert_busy(resp)
+        _assert_daily_budget(self, resp)
 
 
 class TestStreamSlotReject(SimpleTestCase):
@@ -138,6 +147,15 @@ class TestStreamSlotReject(SimpleTestCase):
              patch('api.views.get_context_integration'):
             resp = views.adv_response_stream(req)
         self._assert_busy(resp)
+
+    def test_adv_response_stream_429_on_budget_exceeded(self):
+        req = self._req('/get_adv_response_stream/')
+        with patch('api.views.agent_run_slot', _rejecting_slot(BudgetExceeded())), \
+             patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'), \
+             patch('api.views.seconds_until_utc_reset', return_value=4321):
+            resp = views.adv_response_stream(req)
+        _assert_daily_budget(self, resp)
 
 
 class TestStreamSlotRelease(SimpleTestCase):

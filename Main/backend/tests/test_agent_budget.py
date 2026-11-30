@@ -291,11 +291,48 @@ class AgentBudgetDefaultsTests(SimpleTestCase):
         self.assertLess(agent_budget.DEFAULT_DAILY_RUN_BUDGET,
                         agent_budget.DEFAULT_GLOBAL_DAILY_CEILING)
 
-    def test_module_values_use_defaults_when_env_unset(self):
-        import os
-        if "AGENT_GLOBAL_DAILY_CEILING" not in os.environ:
-            self.assertEqual(agent_budget.AGENT_GLOBAL_DAILY_CEILING,
-                             agent_budget.DEFAULT_GLOBAL_DAILY_CEILING)
-        if "AGENT_DAILY_RUN_BUDGET" not in os.environ:
-            self.assertEqual(agent_budget.AGENT_DAILY_RUN_BUDGET,
-                             agent_budget.DEFAULT_DAILY_RUN_BUDGET)
+    # _env_int is tested directly rather than via importlib.reload: a reload
+    # would mint new BudgetExceeded/ConcurrencyExceeded classes that views'
+    # `except` clauses (bound at import) would no longer catch.
+    def test_env_int_unset_or_blank_uses_default(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(agent_budget._env_int("AGENT_X", 7), 7)
+        with mock.patch.dict("os.environ", {"AGENT_X": "  "}):
+            self.assertEqual(agent_budget._env_int("AGENT_X", 7), 7)
+
+    def test_env_int_reads_valid_value_including_zero_kill_switch(self):
+        with mock.patch.dict("os.environ", {"AGENT_X": "500"}):
+            self.assertEqual(agent_budget._env_int("AGENT_X", 7), 500)
+        with mock.patch.dict("os.environ", {"AGENT_X": "0"}):
+            self.assertEqual(agent_budget._env_int("AGENT_X", 7), 0)
+
+    def test_env_int_malformed_falls_back_instead_of_crashing_import(self):
+        for bad in ("200/day", "-5", "abc"):
+            with self.subTest(bad=bad), \
+                    mock.patch.dict("os.environ", {"AGENT_X": bad}), \
+                    self.assertLogs("api.agent_budget", level="WARNING"):
+                self.assertEqual(agent_budget._env_int("AGENT_X", 7), 7)
+
+    def test_env_example_matches_code_defaults(self):
+        # The commented knobs in .env.production.example must not drift from
+        # the code: an operator uncommenting a stale "default" would silently
+        # change the cap.
+        import re
+        from pathlib import Path
+        example = Path(__file__).resolve().parents[1] / ".env.production.example"
+        if not example.exists():
+            self.skipTest(".env.production.example not present")
+        found = dict(re.findall(r"^#\s*(AGENT_[A-Z_]+)=(\d+)\s*$",
+                                example.read_text(), re.M))
+        self.assertEqual(found, {
+            "AGENT_MAX_CONCURRENCY": str(agent_budget.DEFAULT_MAX_CONCURRENCY),
+            "AGENT_DAILY_RUN_BUDGET": str(agent_budget.DEFAULT_DAILY_RUN_BUDGET),
+            "AGENT_GLOBAL_DAILY_CEILING": str(agent_budget.DEFAULT_GLOBAL_DAILY_CEILING),
+        })
+
+    def test_seconds_until_utc_reset_points_at_next_midnight(self):
+        from datetime import datetime, timezone
+        fixed = datetime(2026, 11, 29, 23, 59, 30, tzinfo=timezone.utc)
+        with mock.patch.object(agent_budget, "datetime") as m_dt:
+            m_dt.now.return_value = fixed
+            self.assertEqual(agent_budget.seconds_until_utc_reset(), 30)
