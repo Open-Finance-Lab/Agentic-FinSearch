@@ -91,14 +91,29 @@ def test_site_skills_only_name_real_tools():
 
     from planner.skills._catalog import READ_ONLY_DATA_TOOLS
 
-    sites = sorted((Path(__file__).resolve().parent.parent / "prompts" / "sites").glob("*.md"))
+    prompts = Path(__file__).resolve().parent.parent / "prompts"
+    sites = sorted((prompts / "sites").glob("*.md"))
     assert sites
+    sites.append(prompts / "default_site.md")  # same literal-follow risk on every no-skill domain
     pattern = re.compile(r"\b(?:get|search|analyze|lookup|validate|query)_[a-z0-9_]+\b")
     bad = [f"{p.name}: {tok}"
            for p in sites
            for tok in sorted(set(pattern.findall(p.read_text(encoding="utf-8"))))
            if tok not in READ_ONLY_DATA_TOOLS]
     assert bad == []
+
+
+def test_default_site_does_not_gate_tools_on_opt_in():
+    # gpt-5.4-nano and gpt-4o-mini ignored the old "only use MCP tools after the user opts in"
+    # rule; luna obeys it and asks "Would you like me to use the finance tools?" on every
+    # no-skill domain. Pin the softened rule: page first, then tools without asking.
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "prompts" / "default_site.md").read_text(
+        encoding="utf-8")
+    assert "OPT-IN" not in text.upper()
+    assert "agrees after being informed" not in text
+    assert "Do not ask the user for permission" in text
 
 
 def _msg_item(*parts):
