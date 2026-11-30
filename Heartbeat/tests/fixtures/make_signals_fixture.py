@@ -62,7 +62,10 @@ def build():
         items.write_text(
             "\n".join(json.dumps(s) for s in ITEMS) + "\n", encoding="utf-8")
         os.utime(items, (NOW, NOW))  # published-sanity gate anchors on mtime
-        with_env = {"HEARTBEAT_WATCHLIST": "AAPL GOOGL MSFT NVDA"}
+        # model pinned: the fixture is also the backend contract fixture, so it
+        # must not follow the in-script default (fake_llm never calls OpenAI)
+        with_env = {"HEARTBEAT_WATCHLIST": "AAPL GOOGL MSFT NVDA",
+                    "SIGNALS_MODEL": "gpt-4o-mini"}
         saved = {k: os.environ.get(k) for k in with_env}
         os.environ.update(with_env)
         try:

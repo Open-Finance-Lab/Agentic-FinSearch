@@ -28,9 +28,13 @@ The Unified Context Management System provides session-based conversation tracki
 **`PromptBuilder`** (`mcp_client/prompt_builder.py`)
 - Assembles final system prompt from markdown files
 - Loads `prompts/core.md` (identity, rules, security)
-- Matches site-specific skills (`prompts/sites/*.md`) based on domain
+- Picks a channel prompt (`prompts/channels/*.md`) when `current_url` exactly equals a
+  non-browser channel key: the Concierge Discord bot sends `https://discord.com` (an empty
+  path no browser sends) and gets `channels/discord_bot.md`; extension users on discord.com
+  still get the page prompt
+- Otherwise matches site-specific skills (`prompts/sites/*.md`) based on domain
 - Injects time context and URL context
-- Assembly order: core → site skill OR default_site → USER CONTEXT → TIME CONTEXT → session override
+- Assembly order: core → channel prompt OR site skill OR default_site → USER CONTEXT → TIME CONTEXT → session override
 
 **`ContextIntegration`** (`datascraper/context_integration.py`)
 - Bridge layer between Django views and UnifiedContextManager
@@ -107,7 +111,7 @@ CACHES = {
       "content": "Assistant's response",
       "timestamp": "2026-02-03T12:01:30+00:00",
       "metadata": {
-        "model": "gpt-4o-mini",
+        "model": "gpt-6-luna",
         "sources_used": [...],
         "tools_used": ["web_search"],
         "response_time_ms": 1250
@@ -215,7 +219,7 @@ response = llm_client.generate(system_prompt, messages)
 context_mgr.add_assistant_message(
     session_id=session_id,
     content=response,
-    model="gpt-4o-mini",
+    model="gpt-6-luna",
     sources_used=[{"title": "...", "url": "..."}],
     tools_used=["web_search"],
     response_time_ms=850

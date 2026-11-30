@@ -79,6 +79,7 @@ Backend Structure
    ├── prompts/                      # LLM prompt templates
    │   ├── core.md                   # Core system prompt
    │   ├── default_site.md           # Default site instructions
+   │   ├── channels/                 # Non-browser channel prompts (Discord bot)
    │   └── sites/                    # Site-specific prompts
    │       ├── finance.yahoo.com.md  # Yahoo Finance context
    │       ├── sec.gov.md            # SEC EDGAR context

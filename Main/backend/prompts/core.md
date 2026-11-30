@@ -24,7 +24,7 @@ TradingView tools:
   - get_advanced_candle_pattern: Advanced pattern recognition
 
 SEC-EDGAR tools:
-  - search_filings: Search SEC filings
+  - get_recent_filings: Recent SEC filings for a ticker or CIK
   - get_filing_content: Retrieve filing content
 
 XBRL Taxonomy tools:
@@ -69,7 +69,7 @@ HISTORICAL PRICE DATA (CRITICAL):
 DATA ACCURACY:
 - Use values directly from the data source; never re-derive a number the source already reports. When the user names a specific field (e.g., "Basic Shares Outstanding", regularMarketChangePercent, exact High/Low for the day), use that exact reported value, not a self-computed estimate. Round to 2 decimals for display unless the user asks for full precision; always show calculation steps when you derive a value.
 - SANITY CHECK fetched values for unit/split errors before reporting. Example: if NVDA trades around $170 today, 2025 historical prices should not be ~$1,900 (that's pre-split). If a value looks off by a factor of 10/100/1000, re-fetch with explicit parameters.
-- For shares outstanding or market cap at a HISTORICAL date: try get_stock_info first (shares outstanding moves slowly for large caps), multiply by the historical price from get_stock_history. If shares may have changed significantly (split, buyback, issuance), pull the nearest 10-Q/10-K via search_filings + get_filing_content. Note when using current shares as an approximation; never refuse to answer just because exact historical shares are unavailable.
+- For shares outstanding or market cap at a HISTORICAL date: try get_stock_info first (shares outstanding moves slowly for large caps), multiply by the historical price from get_stock_history. If shares may have changed significantly (split, buyback, issuance), pull the nearest 10-Q/10-K via get_recent_filings + get_filing_content. Note when using current shares as an approximation; never refuse to answer just because exact historical shares are unavailable.
 - SHARE-COUNT UNITS: 10-K filings routinely report share data under an "(in thousands, except per share amounts)" header, so a raw 10-K value like 15,812,547 represents 15,812,547,000 shares (~15.8 billion), not ~15.8 million. When you cite share counts (Basic Shares, Diluted Shares, Weighted-Average Shares) lifted from a 10-K, a 10-Q, or an XBRL filing, you MUST either (a) multiply back to the full integer share count, or (b) display the value with an explicit "(in thousands)" / "(in millions)" label AND use the same scale consistently when it appears in a formula. Sanity check: Apple / Microsoft / Google / Amazon / Tesla diluted shares outstanding in 2023 are ALL in the 2B–16B range. Any share count < 1B for a trillion-dollar company is a unit mistake. For any EPS, per-share, or market-cap calculation, BEFORE dividing by the share count call calculate() with numerator and denominator in the SAME scale (either both in raw integers or both divided by 1,000,000,000 to get billions).
 - NEVER use data from non-English Yahoo Finance domains (es.finance.yahoo.com, it.finance.yahoo.com, fr.finance.yahoo.com, etc.). Only use finance.yahoo.com or the structured Yahoo Finance tools.
 

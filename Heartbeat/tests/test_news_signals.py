@@ -1,4 +1,5 @@
 """Unit tests for news_signals.py (signals spec 2026-07-06, amended)."""
+import io
 import json
 import sys
 import unittest
@@ -175,6 +176,10 @@ class TestFoundation(unittest.TestCase):
         env = {"SIGNALS_MODEL": "better-model", "HEARTBEAT_MODEL": "worse-model"}
         with unittest.mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(ns.load_config()["model"], "better-model")
+
+    def test_signals_default_model(self):
+        with unittest.mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(ns.load_config()["model"], "gpt-6-luna")
 
     def test_watchlist_entries_are_uppercased(self):
         import news_signals as ns
@@ -534,6 +539,85 @@ class TestCallLlm(unittest.TestCase):
                 return_value=FakeResponse(json.dumps(payload))):
             out = ns.call_llm(self._cfg(), "sys", "usr")
         self.assertEqual(out["overview"], "o")
+
+    def _sent_body(self, model):
+        """call_llm with cfg["model"] = model; return the JSON body sent."""
+        cfg = self._cfg()
+        cfg["model"] = model
+        payload = {"choices": [{"message": {"content":
+                   json.dumps({"overview": "o", "tickers": {}})}}]}
+        with unittest.mock.patch.object(
+                ns.urllib.request, "urlopen",
+                return_value=FakeResponse(json.dumps(payload))) as mock_urlopen:
+            out = ns.call_llm(cfg, "sys", "usr")
+        self.assertEqual(out["overview"], "o")
+        return json.loads(mock_urlopen.call_args.args[0].data)
+
+    def test_request_shape_for_non_gpt6_model_unchanged(self):
+        # prod runs gpt-4o-mini until the env switch; its body must not move
+        body = self._sent_body("gpt-4o-mini")
+        self.assertEqual(body["model"], "gpt-4o-mini")
+        self.assertEqual(body["max_tokens"], 2000)
+        self.assertEqual(body["temperature"], 0.2)
+        self.assertNotIn("reasoning_effort", body)
+        self.assertNotIn("max_completion_tokens", body)
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+
+    def test_request_shape_for_gpt6(self):
+        # gpt-6* rejects max_tokens and non-default temperature; reasoning
+        # "none" keeps headroom under the 2000 cap (probe P6, 2026-11-29)
+        body = self._sent_body("gpt-6-luna")
+        self.assertEqual(body["model"], "gpt-6-luna")
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("temperature", body)
+        self.assertEqual(body["max_completion_tokens"], 2000)
+        self.assertEqual(body["reasoning_effort"], "none")
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+
+    def test_gpt6_gate_ignores_case_and_whitespace(self):
+        body = self._sent_body(" GPT-6-luna ")
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("temperature", body)
+        self.assertEqual(body["max_completion_tokens"], 2000)
+        self.assertEqual(body["reasoning_effort"], "none")
+        # the body names the same stripped model the gate saw
+        self.assertEqual(body["model"], "GPT-6-luna")
+
+    def test_other_reasoning_families_get_reasoning_params(self):
+        for model, effort, cap in (("gpt-5.4-mini", "none", 2000),
+                                   ("gpt-5-mini", "low", 4000),
+                                   ("o3", "low", 4000)):
+            with self.subTest(model=model):
+                body = self._sent_body(model)
+                self.assertNotIn("max_tokens", body)
+                self.assertNotIn("temperature", body)
+                self.assertEqual(body["max_completion_tokens"], cap)
+                self.assertEqual(body["reasoning_effort"], effort)
+
+    def test_http_error_body_is_logged_not_raised(self):
+        # the reason OpenAI gives (e.g. unsupported_parameter) must reach the
+        # operator log, but never the RuntimeError: that text becomes
+        # status_reason in the served signals artifact, and a 401 body echoes
+        # a masked key
+        def reject(*args, **kwargs):
+            # a fresh error per attempt, as urllib raises; a body reads once
+            raise ns.urllib.error.HTTPError(
+                "https://api.openai.com/v1/chat/completions", 400,
+                "Bad Request", {},
+                io.BytesIO(b'{"error":{"code":"unsupported_parameter",'
+                           b'"message":"key sk-proj-abc***wxyz"}}'))
+        with unittest.mock.patch.object(ns.urllib.request, "urlopen",
+                                        side_effect=reject), \
+                unittest.mock.patch.object(ns.time, "sleep"), \
+                unittest.mock.patch.object(ns, "log") as mock_log:
+            with self.assertRaises(RuntimeError) as ctx:
+                ns.call_llm(self._cfg(), "sys", "usr")
+        logged = " ".join(c.args[0] for c in mock_log.call_args_list)
+        self.assertIn("unsupported_parameter", logged)
+        self.assertNotIn("sk-proj", logged)
+        self.assertIn("sk-[redacted]", logged)
+        self.assertNotIn("unsupported_parameter", str(ctx.exception))
+        self.assertNotIn("sk-", str(ctx.exception))
 
     def test_raises_runtime_error_after_retries(self):
         with unittest.mock.patch.object(

@@ -32,7 +32,7 @@ Available Models
      - Default model. 1M token context window. Best for comprehensive analysis.
    * - ``FinGPT-Light``
      - OpenAI
-     - ``gpt-5.1-chat-latest``
+     - ``gpt-6-luna``
      - Fast and efficient. 128K token context window.
    * - ``Buffet-Agent``
      - Custom

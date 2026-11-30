@@ -15,6 +15,7 @@ from anthropic import Anthropic
 from mcp_client.agent import create_fin_agent, USER_ONLY_MODELS
 from mcp_client.prompt_builder import wrap_untrusted_context
 from .models_config import (
+    DEFAULT_MODEL,
     MODELS_CONFIG,
     PROVIDER_CONFIGS,
     get_model_config,
@@ -627,7 +628,7 @@ def _create_buffet_response_stream(model_config: dict, msgs: list[dict[str, Any]
 def create_response(
         user_input: str,
         message_list: list[dict],
-        model: str = "o4-mini",
+        model: str = DEFAULT_MODEL,
         stream: bool = False
 ):
     """
@@ -779,12 +780,12 @@ def _try_mcp_for_numerical_query(
         response_text, _tool_sources = result
 
         if not response_text or len(response_text.strip()) < 10:
-            logging.info("[MCP-FIRST] MCP response too short, falling through to web search")
+            logging.warning("[MCP-FIRST] MCP response too short, falling through to web search")
             return None
 
         response_lower = response_text.lower()
         if any(indicator in response_lower for indicator in _MCP_REFUSAL_INDICATORS):
-            logging.info("[MCP-FIRST] MCP response contains error/refusal indicators, falling through to web search")
+            logging.warning("[MCP-FIRST] MCP response contains error/refusal indicators, falling through to web search")
             return None
 
         logging.info(f"[MCP-FIRST] MCP agent succeeded ({len(response_text)} chars)")
@@ -798,7 +799,7 @@ def _try_mcp_for_numerical_query(
 def create_advanced_response(
         user_input: str,
         message_list: list[dict],
-        model: str = "o4-mini",
+        model: str = DEFAULT_MODEL,
         preferred_links: list[str] = None,
         stream: bool = False,
         user_timezone: str = None,
@@ -992,7 +993,7 @@ async def _create_advanced_response_stream_async(
 def create_advanced_response_streaming(
         user_input: str,
         message_list: list[dict],
-        model: str = "o4-mini",
+        model: str = DEFAULT_MODEL,
         preferred_links: list[str] | None = None,
         user_timezone: str | None = None,
         user_time: str | None = None
@@ -1131,7 +1132,7 @@ def create_advanced_response_streaming(
 def create_agent_response(
         user_input: str,
         message_list: list[dict],
-        model: str = "o4-mini",
+        model: str = DEFAULT_MODEL,
         current_url: str = None,
         user_timezone: str = None,
         user_time: str = None,
@@ -1280,6 +1281,9 @@ async def _create_agent_response_async(
                 "has_system_prompt": bool(extracted_system_prompt),
                 "instructions_chars": len(agent_instructions),
                 "instructions_preview": agent_instructions[:500],
+                # the agent's own system prompt (the only one for models with no
+                # _foundation_instructions, e.g. FinGPT-Light); log-only
+                "agent_instructions_preview": (getattr(agent, "instructions", "") or "")[:500],
             },
         )
 
@@ -1391,7 +1395,7 @@ def _extract_tool_sources_from_result(run_result) -> List[Dict[str, str]]:
 def create_agent_response_stream(
     user_input: str,
     message_list: list[dict],
-    model: str = "o4-mini",
+    model: str = DEFAULT_MODEL,
     current_url: str | None = None,
     user_timezone: str | None = None,
     user_time: str | None = None,
@@ -1510,7 +1514,13 @@ def create_agent_response_stream(
                         call_site="create_agent_response_stream",
                         model=model, provider="agent",
                         messages=current_full_prompt, stream=True,
-                        extra={"current_url": current_url, "has_system_prompt": bool(extracted_system_prompt)},
+                        extra={
+                            "current_url": current_url,
+                            "has_system_prompt": bool(extracted_system_prompt),
+                            # the agent's own system prompt (the only one for models with
+                            # no _foundation_instructions, e.g. FinGPT-Light); log-only
+                            "agent_instructions_preview": (getattr(agent, "instructions", "") or "")[:500],
+                        },
                     )
 
                     # Resolve streaming & tracing: .env override > model config > default (true)

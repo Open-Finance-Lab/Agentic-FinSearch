@@ -511,7 +511,7 @@ class TestEnrichment(unittest.TestCase):
 
 
 class TestLlmDigest(unittest.TestCase):
-    def _call(self, content, candidates=None):
+    def _call(self, content, candidates=None, model="gpt-4o-mini"):
         """Run llm_digest against a faked chat.completions endpoint."""
         captured = {}
 
@@ -526,7 +526,7 @@ class TestLlmDigest(unittest.TestCase):
         nh.urllib.request.urlopen = fake_urlopen
         try:
             digest = nh.llm_digest(candidates, api_key="sk-test",
-                                   model="gpt-4o-mini",
+                                   model=model,
                                    base_url="https://api.openai.com/v1",
                                    now=NOW)
         finally:
@@ -547,6 +547,11 @@ class TestLlmDigest(unittest.TestCase):
         self.assertEqual(req.get_header("Authorization"), "Bearer sk-test")
         body = json.loads(req.data)
         self.assertEqual(body["model"], "gpt-4o-mini")
+        # non-gpt-6 models keep today's body unchanged (prod until env switch)
+        self.assertEqual(body["max_tokens"], 1800)
+        self.assertEqual(body["temperature"], 0.3)
+        self.assertNotIn("reasoning_effort", body)
+        self.assertNotIn("max_completion_tokens", body)
         self.assertEqual(body["response_format"], {"type": "json_object"})
         payload = json.loads(
             body["messages"][1]["content"].split("\n\n")[0]
@@ -556,6 +561,83 @@ class TestLlmDigest(unittest.TestCase):
         # (literal 300, independent of the constant, plus the ellipsis marker)
         self.assertLessEqual(len(payload[0]["description"]), 300)
         self.assertTrue(payload[0]["description"].endswith("…"))
+
+    def test_request_shape_for_gpt6(self):
+        # gpt-6* rejects max_tokens and non-default temperature; reasoning
+        # "none" keeps the 1800 cap for content (probe P3, 2026-11-29)
+        content = json.dumps({
+            "overview": "Markets rose.",
+            "sections": [{"title": "📈 Market Pulse",
+                          "items": [{"guid": "g1", "summary":
+                                     "Stocks climbed on tech strength."}]}],
+        })
+        digest, req = self._call(content, model="gpt-6-luna")
+        self.assertEqual(digest["sections"][0]["items"][0]["guid"], "g1")
+        body = json.loads(req.data)
+        self.assertEqual(body["model"], "gpt-6-luna")
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("temperature", body)
+        self.assertEqual(body["max_completion_tokens"], 1800)
+        self.assertEqual(body["reasoning_effort"], "none")
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+
+    def test_gpt6_gate_ignores_case_and_whitespace(self):
+        content = json.dumps({
+            "overview": "Markets rose.",
+            "sections": [{"title": "📈 Market Pulse",
+                          "items": [{"guid": "g1", "summary":
+                                     "Stocks climbed on tech strength."}]}],
+        })
+        _, req = self._call(content, model=" GPT-6-luna ")
+        body = json.loads(req.data)
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("temperature", body)
+        self.assertEqual(body["max_completion_tokens"], 1800)
+        self.assertEqual(body["reasoning_effort"], "none")
+        # the body names the same stripped model the gate saw
+        self.assertEqual(body["model"], "GPT-6-luna")
+
+    def test_other_reasoning_families_get_reasoning_params(self):
+        # gpt-5.x and the older reasoning families reject max_tokens and a
+        # non-default temperature too; only gating gpt-6 sent them a 400 and a
+        # silent extractive fallback
+        content = json.dumps({
+            "overview": "Markets rose.",
+            "sections": [{"title": "📈 Market Pulse",
+                          "items": [{"guid": "g1", "summary":
+                                     "Stocks climbed on tech strength."}]}],
+        })
+        for model, effort, cap in (("gpt-5.4-mini", "none", 1800),
+                                   ("gpt-5-mini", "low", 3600),
+                                   ("o3", "low", 3600)):
+            with self.subTest(model=model):
+                _, req = self._call(content, model=model)
+                body = json.loads(req.data)
+                self.assertNotIn("max_tokens", body)
+                self.assertNotIn("temperature", body)
+                self.assertEqual(body["max_completion_tokens"], cap)
+                self.assertEqual(body["reasoning_effort"], effort)
+
+    def test_http_400_body_is_logged(self):
+        # an unsupported-parameter 400 must say so in the log, not just
+        # "HTTP Error 400: Bad Request" before a routine-looking fallback
+        import io
+
+        def reject(req, timeout=None):
+            raise urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {},
+                io.BytesIO(b'{"error":{"code":"unsupported_parameter"}}'))
+
+        with unittest.mock.patch.object(nh.urllib.request, "urlopen",
+                                        side_effect=reject), \
+                unittest.mock.patch.object(nh, "log") as mock_log:
+            digest = nh.llm_digest([story(guid="g1")], api_key="sk-test",
+                                   model="gpt-4o-mini",
+                                   base_url="https://api.openai.com/v1",
+                                   now=NOW)
+        self.assertIsNone(digest)
+        logged = " ".join(c.args[0] for c in mock_log.call_args_list)
+        self.assertIn("unsupported_parameter", logged)
 
     def test_non_json_content_falls_back_to_none(self):
         digest, _ = self._call("sorry, here is prose instead of JSON")

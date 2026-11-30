@@ -58,7 +58,7 @@ def test_reduce_unwraps_span_markup_in_wrapped_content_fallback():
 
 @pytest.mark.asyncio
 async def test_aclose_closes_session_and_is_idempotent():
-    client = FinSearchClient("http://x", None, 1.0, "gpt-4o-mini")
+    client = FinSearchClient("http://x", None, 1.0, "FinGPT-Light")
     class _S:
         def __init__(self): self.closed = False
         async def close(self): self.closed = True

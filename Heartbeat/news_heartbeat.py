@@ -660,8 +660,50 @@ def _extract_llm_content(data):
     return content if isinstance(content, str) else None
 
 
+# Reasoning model families reject max_tokens and any non-default temperature.
+# gpt-6* and gpt-5.x (5.1 and later) accept reasoning_effort "none", which
+# keeps the whole cap for content (probes P3/P6, 2026-11-29). The original
+# gpt-5 family and the o-series reject "none"; "low" is the lowest effort they
+# all accept, so they get it with double the cap as reasoning headroom (the
+# probe-decision table in Docs/superpowers/plans/2026-11-29-openai-model-swap.md).
+# Anything else keeps the classic body.
+_EFFORT_NONE_PREFIXES = ("gpt-6", "gpt-5.")
+_EFFORT_LOW_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+
+
+_KEY_LIKE = re.compile(r"sk-[A-Za-z0-9_*.-]+")
+
+
+def _http_error_detail(exc):
+    """The start of an HTTP error's body, for the operator log ONLY.
+
+    OpenAI names the rejected parameter in a 400 body; without it the log
+    says only "HTTP Error 400: Bad Request" and the fallback looks routine.
+    The body is upstream text (a 401 echoes a masked key), so it never goes
+    into an artifact or status_reason, and key-shaped strings are redacted.
+    """
+    if not isinstance(exc, urllib.error.HTTPError):
+        return ""
+    try:
+        body = exc.read(300).decode("utf-8", "replace")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return " body=" + _KEY_LIKE.sub("sk-[redacted]", body)
+
+
+def _model_params(model):
+    name = (model or "").strip().lower()
+    if name.startswith(_EFFORT_NONE_PREFIXES):
+        return {"max_completion_tokens": 1800, "reasoning_effort": "none"}
+    if name.startswith(_EFFORT_LOW_PREFIXES):
+        return {"max_completion_tokens": 3600, "reasoning_effort": "low"}
+    return {"temperature": 0.3, "max_tokens": 1800}
+
+
 def llm_digest(candidates, api_key, model, base_url, now):
     """One chat.completions call. Returns a validated digest dict or None."""
+    # one normalized name for both the parameter gate and the request body
+    model = (model or "").strip()
     payload_stories = [{
         "guid": s["guid"],
         "title": s["title"],
@@ -673,8 +715,7 @@ def llm_digest(candidates, api_key, model, base_url, now):
     } for s in candidates]
     body = json.dumps({
         "model": model,
-        "temperature": 0.3,
-        "max_tokens": 1800,
+        **_model_params(model),
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": LLM_SYSTEM},
@@ -703,7 +744,8 @@ def llm_digest(candidates, api_key, model, base_url, now):
             AttributeError, TypeError, ValueError) as exc:
         # ValueError covers json.JSONDecodeError; the net is wide on purpose:
         # an LLM hiccup must degrade to the extractive digest, never crash
-        log(f"WARN LLM call failed ({type(exc).__name__}: {exc}) — falling back")
+        log(f"WARN LLM call failed ({type(exc).__name__}: {exc}"
+            f"{_http_error_detail(exc)}) — falling back")
         return None
 
 
@@ -805,7 +847,7 @@ def main(argv=None):
     dry_run = args.dry_run or os.environ.get("HEARTBEAT_DRY_RUN", "1") != "0"
     watchlist = os.environ.get("HEARTBEAT_WATCHLIST", DEFAULT_WATCHLIST).split()
     hours = float(os.environ.get("HEARTBEAT_WINDOW_HOURS", "24"))
-    model = os.environ.get("HEARTBEAT_MODEL", "gpt-4o-mini")
+    model = os.environ.get("HEARTBEAT_MODEL", "gpt-6-luna")
     base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
     api_key = os.environ.get("OPENAI_API_KEY", "")
     token = os.environ.get("DISCORD_BOT_TOKEN", "")

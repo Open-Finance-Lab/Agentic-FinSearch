@@ -15,7 +15,7 @@ def test_research_config_has_required_keys():
 
 def test_research_config_defaults():
     from datascraper.models_config import RESEARCH_CONFIG
-    assert RESEARCH_CONFIG["planner_model"] == "gpt-5-mini"
+    assert RESEARCH_CONFIG["planner_model"] == "gpt-6-luna"
     assert RESEARCH_CONFIG["max_iterations"] == 3
     assert RESEARCH_CONFIG["max_sub_questions"] == 5
     assert RESEARCH_CONFIG["parallel_searches"] is True

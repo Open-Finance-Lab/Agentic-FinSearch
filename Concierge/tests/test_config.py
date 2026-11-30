@@ -9,7 +9,7 @@ def test_load_full_env():
     assert cfg.discord_bot_token == "tok"
     assert cfg.finsearch_api_base == "http://localhost:8000"   # trailing slash stripped
     assert cfg.finsearch_api_key is None                       # absent -> None
-    assert cfg.default_model == "gpt-4o-mini"
+    assert cfg.default_model == "FinGPT-Light"
 
 
 def test_missing_token_raises():

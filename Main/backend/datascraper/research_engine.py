@@ -31,6 +31,17 @@ import os
 _OPENAI_KEY = os.getenv("OPENAI_API_KEY")
 _planner_client: Optional[AsyncOpenAI] = AsyncOpenAI(api_key=_OPENAI_KEY) if _OPENAI_KEY else None
 
+# Reasoning model families accept only the default temperature. Sending one
+# anyway costs a guaranteed 400 and a second round trip on every call, so leave
+# it out for them. The retry-on-rejection below stays for families not listed.
+_DEFAULT_TEMPERATURE_ONLY = ("gpt-5", "gpt-6", "o1", "o3", "o4")
+
+
+def _temperature_kwargs(model: str, temperature: float) -> dict:
+    if (model or "").strip().lower().startswith(_DEFAULT_TEMPERATURE_ONLY):
+        return {}
+    return {"temperature": temperature}
+
 
 async def _call_planner(messages: list[dict], model: str | None = None):
     """Call the planner model (Chat Completions, no tools)."""
@@ -42,12 +53,13 @@ async def _call_planner(messages: list[dict], model: str | None = None):
         return await _planner_client.chat.completions.create(
             model=resolved_model,
             messages=messages,
-            temperature=0.0,
+            **_temperature_kwargs(resolved_model, 0.0),
             response_format={"type": "json_object"},
         )
     except Exception as exc:
-        # Some models (e.g. gpt-5-mini) reject temperature=0.0; retry without it
-        if "temperature" in str(exc).lower():
+        # A reasoning model not in _DEFAULT_TEMPERATURE_ONLY rejects
+        # temperature=0.0; retry without it
+        if "temperature" in str(exc).lower() and _temperature_kwargs(resolved_model, 0.0):
             logger.info(f"[RESEARCH] Model '{resolved_model}' rejected temperature=0.0, retrying with default")
             return await _planner_client.chat.completions.create(
                 model=resolved_model,
@@ -365,10 +377,10 @@ async def _call_synthesis(messages: list[dict], model: str):
         return await _planner_client.chat.completions.create(
             model=model,
             messages=messages,
-            temperature=0.2,
+            **_temperature_kwargs(model, 0.2),
         )
     except Exception as exc:
-        if "temperature" in str(exc).lower():
+        if "temperature" in str(exc).lower() and _temperature_kwargs(model, 0.2):
             logger.info(f"[RESEARCH] Synthesis model '{model}' rejected temperature=0.2, retrying with default")
             return await _planner_client.chat.completions.create(
                 model=model,
@@ -385,11 +397,11 @@ async def _call_synthesis_streaming(messages: list[dict], model: str):
         return await _planner_client.chat.completions.create(
             model=model,
             messages=messages,
-            temperature=0.2,
+            **_temperature_kwargs(model, 0.2),
             stream=True,
         )
     except Exception as exc:
-        if "temperature" in str(exc).lower():
+        if "temperature" in str(exc).lower() and _temperature_kwargs(model, 0.2):
             logger.info(f"[RESEARCH] Streaming synthesis model '{model}' rejected temperature=0.2, retrying with default")
             return await _planner_client.chat.completions.create(
                 model=model,

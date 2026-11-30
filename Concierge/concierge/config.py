@@ -8,7 +8,8 @@ class Config:
     finsearch_api_base: str
     finsearch_api_key: Optional[str]
     identity_db_path: str
-    default_model: str = "gpt-4o-mini"
+    # A MODELS_CONFIG key in the backend (Main/backend/datascraper/models_config.py), not an OpenAI model name.
+    default_model: str = "FinGPT-Light"
     request_timeout_s: float = 1260.0
     cooldown_s: float = 3.0
     edit_interval_s: float = 1.2

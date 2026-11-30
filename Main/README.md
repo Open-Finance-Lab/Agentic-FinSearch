@@ -72,6 +72,7 @@ backend/
 ├── prompts/                    # LLM prompt templates (markdown)
 │   ├── core.md                 # Identity, rules, security prompt
 │   ├── default_site.md         # Default site-agnostic behavior
+│   ├── channels/               # Non-browser channel prompts (Discord bot)
 │   └── sites/                  # Site-specific agent behaviors
 │       ├── finance.yahoo.com.md
 │       ├── sec.gov.md
@@ -266,8 +267,8 @@ uv run python manage.py runserver
 - **Gunicorn** – Production WSGI server (1200s timeout for deep research)
 
 ### LLM Providers
-- **OpenAI API** – GPT models (FinSearch-Light)
-- **Google Gemini API** – Gemini models (FinSearch default)
+- **OpenAI API** – GPT models (FinGPT-Light, `gpt-6-luna`)
+- **Google Gemini API** – Gemini models (FinGPT, the default)
 - **DeepSeek API** – Alternative provider
 - **Anthropic API** – Claude integration
 - **Custom endpoints** – Buffet-Agent (HuggingFace)
@@ -377,7 +378,7 @@ All endpoints below require `Authorization: Bearer <FINGPT_API_KEY>` when the se
 
 For the dual-accept chat endpoints, POST sends the same keys as a flat JSON
 object whose values are all strings (`Content-Type: application/json`, e.g.
-`{"question": "...", "models": "gpt-4o-mini"}`; `preferred_links` stays a
+`{"question": "...", "models": "FinGPT-Light"}`; `preferred_links` stays a
 JSON-array-encoded string). A JSON-body value wins over a same-key query
 parameter; a syntactically invalid JSON body is rejected with 400.
 
@@ -389,8 +390,8 @@ parameter; a syntactically invalid JSON body is rejected with 400.
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `OPENAI_API_KEY` | Yes* | OpenAI API key (for FinSearch-Light and web search) |
-| `GOOGLE_API_KEY` | Yes* | Google API key (for FinSearch default model) |
+| `OPENAI_API_KEY` | Yes* | OpenAI API key (for FinGPT-Light and web search) |
+| `GOOGLE_API_KEY` | Yes* | Google API key (for the default FinGPT model) |
 | `ANTHROPIC_API_KEY` | No | Anthropic API key |
 | `DEEPSEEK_API_KEY` | No | DeepSeek API key |
 | `BUFFET_AGENT_API_KEY` | No | Buffet-Agent API key |

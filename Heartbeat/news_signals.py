@@ -148,7 +148,7 @@ def load_config():
         "signals_dir": home / "signals",
         "state_path": home / "signals_state.json",
         "model": os.environ.get("SIGNALS_MODEL")
-                 or os.environ.get("HEARTBEAT_MODEL", "gpt-4o-mini"),
+                 or os.environ.get("HEARTBEAT_MODEL", "gpt-6-luna"),
         "base_url": os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         "api_key": os.environ.get("OPENAI_API_KEY", ""),
         "watchlist": sorted(set(
@@ -409,11 +409,52 @@ def build_prompt(cands, now, desc_cap):
     return system, json.dumps(payload, ensure_ascii=False)
 
 
+# Reasoning model families reject max_tokens and any non-default temperature.
+# gpt-6* and gpt-5.x (5.1 and later) accept reasoning_effort "none", which
+# keeps the whole cap for content (probes P3/P6, 2026-11-29). The original
+# gpt-5 family and the o-series reject "none"; "low" is the lowest effort they
+# all accept, so they get it with double the cap as reasoning headroom (the
+# probe-decision table in Docs/superpowers/plans/2026-11-29-openai-model-swap.md).
+# Anything else keeps the classic body.
+_EFFORT_NONE_PREFIXES = ("gpt-6", "gpt-5.")
+_EFFORT_LOW_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+
+
+_KEY_LIKE = re.compile(r"sk-[A-Za-z0-9_*.-]+")
+
+
+def _http_error_detail(exc):
+    """The start of an HTTP error's body, for the operator log ONLY.
+
+    OpenAI names the rejected parameter in a 400 body; without it the log
+    says only "HTTP Error 400: Bad Request" and the fallback looks routine.
+    The body is upstream text (a 401 echoes a masked key), so it never goes
+    into an artifact or status_reason, and key-shaped strings are redacted.
+    """
+    if not isinstance(exc, urllib.error.HTTPError):
+        return ""
+    try:
+        body = exc.read(300).decode("utf-8", "replace")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return " body=" + _KEY_LIKE.sub("sk-[redacted]", body)
+
+
+def _model_params(model):
+    name = (model or "").strip().lower()
+    if name.startswith(_EFFORT_NONE_PREFIXES):
+        return {"max_completion_tokens": 2000, "reasoning_effort": "none"}
+    if name.startswith(_EFFORT_LOW_PREFIXES):
+        return {"max_completion_tokens": 4000, "reasoning_effort": "low"}
+    return {"temperature": 0.2, "max_tokens": 2000}
+
+
 def call_llm(cfg, system, user):
+    # one normalized name for both the parameter gate and the request body
+    model = (cfg["model"] or "").strip()
     body = json.dumps({
-        "model": cfg["model"],
-        "temperature": 0.2,
-        "max_tokens": 2000,
+        "model": model,
+        **_model_params(model),
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system},
@@ -438,6 +479,10 @@ def call_llm(cfg, system, user):
         except (urllib.error.URLError, OSError, TimeoutError, ValueError,
                 KeyError, IndexError, TypeError) as exc:
             last = exc
+            # the body goes to the operator log only: the RuntimeError below
+            # becomes status_reason in the served signals artifact
+            log(f"WARN LLM attempt {attempt + 1} failed: {exc!r}"
+                f"{_http_error_detail(exc)}")
             if attempt < LLM_RETRIES:
                 time.sleep(2)
     raise RuntimeError(f"LLM call failed after {1 + LLM_RETRIES} attempts: {last!r}")

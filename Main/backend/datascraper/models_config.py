@@ -6,7 +6,7 @@ Central configuration for all supported LLM models.
 MODELS_CONFIG = {
     "FinGPT-Light": {
         "provider": "openai",
-        "model_name": "gpt-5.4-nano",
+        "model_name": "gpt-6-luna",
         "supports_mcp": True,
         "supports_advanced": True,
         "max_tokens": 128000,
@@ -55,6 +55,11 @@ MODELS_CONFIG = {
 
 # Fallback when a client omits `models`; must be a MODELS_CONFIG key.
 DEFAULT_MODEL = "FinGPT"
+
+# Small OpenAI model for internal utility calls (page compression in
+# url_tools._smart_compress) and the default for the openai_search helpers,
+# whose callers always pass a model explicitly.
+UTILITY_MODEL = "gpt-6-luna"
 
 PROVIDER_CONFIGS = {
     "openai": {
@@ -108,7 +113,7 @@ def validate_model_support(model_id: str, feature: str) -> bool:
     """Check if a model supports a specific feature (e.g., mcp, advanced).
 
     Accepts either a display name ('FinGPT') or a resolved model name
-    ('gpt-5.4-nano', 'gemini-3-flash-preview'). When a model_name is
+    ('gpt-6-luna', 'gemini-3-flash-preview'). When a model_name is
     shared by several entries, resolution fails SAFE onto a `direct` (no-tools)
     entry — see the reverse-lookup note below.
     """
@@ -129,7 +134,7 @@ def validate_model_support(model_id: str, feature: str) -> bool:
     return config.get(f"supports_{feature}", False)
 
 RESEARCH_CONFIG = {
-    "planner_model": "gpt-5-mini",
+    "planner_model": "gpt-6-luna",
     # Also the web-search fallback for models without Responses API support
     # (datascraper._prepare_advanced_search_inputs). OpenAI retires *-chat-latest
     # aliases without notice (5.1 and 5.2 both 404'd 2026-11) — re-verify with a

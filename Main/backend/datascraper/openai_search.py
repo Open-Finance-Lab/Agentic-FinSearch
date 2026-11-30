@@ -21,6 +21,7 @@ load_dotenv(backend_dir / '.env')
 logger = logging.getLogger(__name__)
 
 from api.utils.llm_debug_logger import log_llm_payload
+from datascraper.models_config import UTILITY_MODEL
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
@@ -388,10 +389,37 @@ def prepare_search_prompt(user_query: str, preferred_domains: List[str] = None) 
     return '\n'.join(prompt_parts)
 
 
+def _extract_response_text(response) -> str:
+    """Answer text of a non-streamed Responses API result, or "" if there is none.
+
+    Reasoning models put a ``reasoning`` item (content usually None) before the
+    ``message`` item, so only message items are read, and only their output_text parts.
+    """
+    output_text = getattr(response, 'output_text', None)
+    if output_text:
+        return output_text
+    output = getattr(response, 'output', None)
+    if not output:
+        return ""
+    if isinstance(output, str):
+        return output
+    if not isinstance(output, list):
+        return ""
+    texts = []
+    for item in output:
+        if getattr(item, 'type', None) != "message":
+            continue
+        for part in getattr(item, 'content', None) or []:
+            text = getattr(part, 'text', None)
+            if getattr(part, 'type', None) == "output_text" and text:
+                texts.append(text)
+    return "".join(texts)
+
+
 async def create_responses_api_search_async(
     user_query: str,
     message_history: List[Dict[str, str]],
-    model: str = "gpt-4o-mini",
+    model: str = UTILITY_MODEL,
     preferred_links: List[str] = None,
     stream: bool = False,
     user_timezone: str = None,
@@ -523,17 +551,7 @@ async def create_responses_api_search_async(
         if stream:
             return _stream_response_chunks(response)
 
-        response_text = ""
-        if hasattr(response, 'output_text') and response.output_text:
-            response_text = response.output_text
-        elif hasattr(response, 'output') and response.output:
-            if isinstance(response.output, str):
-                response_text = response.output
-            elif isinstance(response.output, list):
-                for item in response.output:
-                    if hasattr(item, 'content'):
-                        response_text = str(item.content)
-                        break
+        response_text = _extract_response_text(response)
 
         if not response_text:
             logger.warning("Could not extract text from response. Response structure may have changed.")
@@ -550,17 +568,7 @@ async def create_responses_api_search_async(
                 parallel_tool_calls=True,
                 stream=False
             )
-            retry_text = ""
-            if hasattr(retry_response, 'output_text') and retry_response.output_text:
-                retry_text = retry_response.output_text
-            elif hasattr(retry_response, 'output') and retry_response.output:
-                if isinstance(retry_response.output, str):
-                    retry_text = retry_response.output
-                elif isinstance(retry_response.output, list):
-                    for item in retry_response.output:
-                        if hasattr(item, 'content'):
-                            retry_text = str(item.content)
-                            break
+            retry_text = _extract_response_text(retry_response)
 
             if retry_text and not _is_raw_json_leak(retry_text):
                 logger.info("[OUTPUT VALIDATION] Retry succeeded with clean response")
@@ -779,7 +787,7 @@ async def _stream_response_chunks(stream_response) -> AsyncGenerator[Tuple[str, 
 def create_responses_api_search(
     user_query: str,
     message_history: List[Dict[str, str]],
-    model: str = "gpt-4o-mini",
+    model: str = UTILITY_MODEL,
     preferred_links: List[str] = None,
     user_timezone: str = None,
     user_time: str = None
@@ -892,6 +900,7 @@ def is_responses_api_available(model: str) -> bool:
         "gpt-5",
         "gpt-5.1",
         "gpt-5.2",
+        "gpt-6",
         "o1-preview",
         "o1-mini",
         "o3",
