@@ -74,7 +74,7 @@ Retrieves the list of available models.
 | Model ID | Provider | Underlying Model | Description |
 |----------|----------|-------------------|-------------|
 | `FinSearch` | Google | `gemini-3-flash-preview` | Default model. High context window (1M tokens). |
-| `FinSearch-Light` | OpenAI | `gpt-5.1-chat-latest` | Fast and efficient. Supports streaming. |
+| `FinSearch-Light` | OpenAI | `gpt-6-luna` | Fast and efficient. Supports streaming. |
 | `Buffet-Agent` | Custom | Buffet-Agent | Custom fine-tuned agent. |
 
 ### 2. Chat Completions

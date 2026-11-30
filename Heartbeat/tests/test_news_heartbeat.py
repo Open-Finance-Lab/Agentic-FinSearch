@@ -581,6 +581,20 @@ class TestLlmDigest(unittest.TestCase):
         self.assertEqual(body["reasoning_effort"], "none")
         self.assertEqual(body["response_format"], {"type": "json_object"})
 
+    def test_gpt6_gate_ignores_case_and_whitespace(self):
+        content = json.dumps({
+            "overview": "Markets rose.",
+            "sections": [{"title": "📈 Market Pulse",
+                          "items": [{"guid": "g1", "summary":
+                                     "Stocks climbed on tech strength."}]}],
+        })
+        _, req = self._call(content, model=" GPT-6-luna ")
+        body = json.loads(req.data)
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("temperature", body)
+        self.assertEqual(body["max_completion_tokens"], 1800)
+        self.assertEqual(body["reasoning_effort"], "none")
+
     def test_non_json_content_falls_back_to_none(self):
         digest, _ = self._call("sorry, here is prose instead of JSON")
         self.assertIsNone(digest)

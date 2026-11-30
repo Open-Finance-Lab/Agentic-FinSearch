@@ -573,6 +573,13 @@ class TestCallLlm(unittest.TestCase):
         self.assertEqual(body["reasoning_effort"], "none")
         self.assertEqual(body["response_format"], {"type": "json_object"})
 
+    def test_gpt6_gate_ignores_case_and_whitespace(self):
+        body = self._sent_body(" GPT-6-luna ")
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("temperature", body)
+        self.assertEqual(body["max_completion_tokens"], 2000)
+        self.assertEqual(body["reasoning_effort"], "none")
+
     def test_raises_runtime_error_after_retries(self):
         with unittest.mock.patch.object(
                 ns.urllib.request, "urlopen",

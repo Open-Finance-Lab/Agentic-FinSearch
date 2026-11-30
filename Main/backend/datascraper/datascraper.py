@@ -780,12 +780,12 @@ def _try_mcp_for_numerical_query(
         response_text, _tool_sources = result
 
         if not response_text or len(response_text.strip()) < 10:
-            logging.info("[MCP-FIRST] MCP response too short, falling through to web search")
+            logging.warning("[MCP-FIRST] MCP response too short, falling through to web search")
             return None
 
         response_lower = response_text.lower()
         if any(indicator in response_lower for indicator in _MCP_REFUSAL_INDICATORS):
-            logging.info("[MCP-FIRST] MCP response contains error/refusal indicators, falling through to web search")
+            logging.warning("[MCP-FIRST] MCP response contains error/refusal indicators, falling through to web search")
             return None
 
         logging.info(f"[MCP-FIRST] MCP agent succeeded ({len(response_text)} chars)")
@@ -1281,6 +1281,9 @@ async def _create_agent_response_async(
                 "has_system_prompt": bool(extracted_system_prompt),
                 "instructions_chars": len(agent_instructions),
                 "instructions_preview": agent_instructions[:500],
+                # the agent's own system prompt (the only one for models with no
+                # _foundation_instructions, e.g. FinGPT-Light); log-only
+                "agent_instructions_preview": (getattr(agent, "instructions", "") or "")[:500],
             },
         )
 
@@ -1511,7 +1514,13 @@ def create_agent_response_stream(
                         call_site="create_agent_response_stream",
                         model=model, provider="agent",
                         messages=current_full_prompt, stream=True,
-                        extra={"current_url": current_url, "has_system_prompt": bool(extracted_system_prompt)},
+                        extra={
+                            "current_url": current_url,
+                            "has_system_prompt": bool(extracted_system_prompt),
+                            # the agent's own system prompt (the only one for models with
+                            # no _foundation_instructions, e.g. FinGPT-Light); log-only
+                            "agent_instructions_preview": (getattr(agent, "instructions", "") or "")[:500],
+                        },
                     )
 
                     # Resolve streaming & tracing: .env override > model config > default (true)

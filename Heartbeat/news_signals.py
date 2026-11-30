@@ -412,7 +412,7 @@ def build_prompt(cands, now, desc_cap):
 def _model_params(model):
     # gated by name so prod's current model keeps today's body until the env
     # switch (Docs/superpowers/plans/2026-11-29-openai-model-swap.md, Task 3)
-    if model.startswith("gpt-6"):
+    if (model or "").strip().lower().startswith("gpt-6"):
         return {"max_completion_tokens": 2000, "reasoning_effort": "none"}
     return {"temperature": 0.2, "max_tokens": 2000}
 

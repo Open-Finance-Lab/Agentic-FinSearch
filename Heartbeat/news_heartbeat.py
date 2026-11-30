@@ -663,7 +663,7 @@ def _extract_llm_content(data):
 def _model_params(model):
     # gated by name so prod's current model keeps today's body until the env
     # switch (Docs/superpowers/plans/2026-11-29-openai-model-swap.md, Task 3)
-    if model.startswith("gpt-6"):
+    if (model or "").strip().lower().startswith("gpt-6"):
         return {"max_completion_tokens": 1800, "reasoning_effort": "none"}
     return {"temperature": 0.3, "max_tokens": 1800}
 
