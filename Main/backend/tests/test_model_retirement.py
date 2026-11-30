@@ -30,3 +30,14 @@ def test_openai_models_are_responses_capable(monkeypatch):
              if c["provider"] == "openai"]
     for name in names + [UTILITY_MODEL]:
         assert openai_search.is_responses_api_available(name), name
+
+
+def test_concierge_default_is_a_configured_model():
+    import re
+    import pytest
+    from datascraper.models_config import MODELS_CONFIG
+    cfg = REPO / "Concierge" / "concierge" / "config.py"
+    if not cfg.exists():
+        pytest.skip("Concierge is not in this checkout")
+    m = re.search(r'default_model:\s*str\s*=\s*"([^"]+)"', cfg.read_text())
+    assert m and m.group(1) in MODELS_CONFIG
