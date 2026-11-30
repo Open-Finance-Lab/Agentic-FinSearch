@@ -660,6 +660,14 @@ def _extract_llm_content(data):
     return content if isinstance(content, str) else None
 
 
+def _model_params(model):
+    # gated by name so prod's current model keeps today's body until the env
+    # switch (Docs/superpowers/plans/2026-11-29-openai-model-swap.md, Task 3)
+    if model.startswith("gpt-6"):
+        return {"max_completion_tokens": 1800, "reasoning_effort": "none"}
+    return {"temperature": 0.3, "max_tokens": 1800}
+
+
 def llm_digest(candidates, api_key, model, base_url, now):
     """One chat.completions call. Returns a validated digest dict or None."""
     payload_stories = [{
@@ -673,8 +681,7 @@ def llm_digest(candidates, api_key, model, base_url, now):
     } for s in candidates]
     body = json.dumps({
         "model": model,
-        "temperature": 0.3,
-        "max_tokens": 1800,
+        **_model_params(model),
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": LLM_SYSTEM},
@@ -805,7 +812,7 @@ def main(argv=None):
     dry_run = args.dry_run or os.environ.get("HEARTBEAT_DRY_RUN", "1") != "0"
     watchlist = os.environ.get("HEARTBEAT_WATCHLIST", DEFAULT_WATCHLIST).split()
     hours = float(os.environ.get("HEARTBEAT_WINDOW_HOURS", "24"))
-    model = os.environ.get("HEARTBEAT_MODEL", "gpt-4o-mini")
+    model = os.environ.get("HEARTBEAT_MODEL", "gpt-6-luna")
     base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
     api_key = os.environ.get("OPENAI_API_KEY", "")
     token = os.environ.get("DISCORD_BOT_TOKEN", "")

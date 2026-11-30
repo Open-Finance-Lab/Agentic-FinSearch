@@ -148,7 +148,7 @@ def load_config():
         "signals_dir": home / "signals",
         "state_path": home / "signals_state.json",
         "model": os.environ.get("SIGNALS_MODEL")
-                 or os.environ.get("HEARTBEAT_MODEL", "gpt-4o-mini"),
+                 or os.environ.get("HEARTBEAT_MODEL", "gpt-6-luna"),
         "base_url": os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         "api_key": os.environ.get("OPENAI_API_KEY", ""),
         "watchlist": sorted(set(
@@ -409,11 +409,18 @@ def build_prompt(cands, now, desc_cap):
     return system, json.dumps(payload, ensure_ascii=False)
 
 
+def _model_params(model):
+    # gated by name so prod's current model keeps today's body until the env
+    # switch (Docs/superpowers/plans/2026-11-29-openai-model-swap.md, Task 3)
+    if model.startswith("gpt-6"):
+        return {"max_completion_tokens": 2000, "reasoning_effort": "none"}
+    return {"temperature": 0.2, "max_tokens": 2000}
+
+
 def call_llm(cfg, system, user):
     body = json.dumps({
         "model": cfg["model"],
-        "temperature": 0.2,
-        "max_tokens": 2000,
+        **_model_params(cfg["model"]),
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system},

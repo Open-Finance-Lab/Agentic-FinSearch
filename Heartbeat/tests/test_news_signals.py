@@ -176,6 +176,10 @@ class TestFoundation(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(ns.load_config()["model"], "better-model")
 
+    def test_signals_default_model(self):
+        with unittest.mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(ns.load_config()["model"], "gpt-6-luna")
+
     def test_watchlist_entries_are_uppercased(self):
         import news_signals as ns
         env = {"HEARTBEAT_WATCHLIST": "msft NVDA"}
@@ -534,6 +538,40 @@ class TestCallLlm(unittest.TestCase):
                 return_value=FakeResponse(json.dumps(payload))):
             out = ns.call_llm(self._cfg(), "sys", "usr")
         self.assertEqual(out["overview"], "o")
+
+    def _sent_body(self, model):
+        """call_llm with cfg["model"] = model; return the JSON body sent."""
+        cfg = self._cfg()
+        cfg["model"] = model
+        payload = {"choices": [{"message": {"content":
+                   json.dumps({"overview": "o", "tickers": {}})}}]}
+        with unittest.mock.patch.object(
+                ns.urllib.request, "urlopen",
+                return_value=FakeResponse(json.dumps(payload))) as mock_urlopen:
+            out = ns.call_llm(cfg, "sys", "usr")
+        self.assertEqual(out["overview"], "o")
+        return json.loads(mock_urlopen.call_args.args[0].data)
+
+    def test_request_shape_for_non_gpt6_model_unchanged(self):
+        # prod runs gpt-4o-mini until the env switch; its body must not move
+        body = self._sent_body("gpt-4o-mini")
+        self.assertEqual(body["model"], "gpt-4o-mini")
+        self.assertEqual(body["max_tokens"], 2000)
+        self.assertEqual(body["temperature"], 0.2)
+        self.assertNotIn("reasoning_effort", body)
+        self.assertNotIn("max_completion_tokens", body)
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+
+    def test_request_shape_for_gpt6(self):
+        # gpt-6* rejects max_tokens and non-default temperature; reasoning
+        # "none" keeps headroom under the 2000 cap (probe P6, 2026-11-29)
+        body = self._sent_body("gpt-6-luna")
+        self.assertEqual(body["model"], "gpt-6-luna")
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("temperature", body)
+        self.assertEqual(body["max_completion_tokens"], 2000)
+        self.assertEqual(body["reasoning_effort"], "none")
+        self.assertEqual(body["response_format"], {"type": "json_object"})
 
     def test_raises_runtime_error_after_retries(self):
         with unittest.mock.patch.object(

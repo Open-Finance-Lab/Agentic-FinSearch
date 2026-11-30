@@ -511,7 +511,7 @@ class TestEnrichment(unittest.TestCase):
 
 
 class TestLlmDigest(unittest.TestCase):
-    def _call(self, content, candidates=None):
+    def _call(self, content, candidates=None, model="gpt-4o-mini"):
         """Run llm_digest against a faked chat.completions endpoint."""
         captured = {}
 
@@ -526,7 +526,7 @@ class TestLlmDigest(unittest.TestCase):
         nh.urllib.request.urlopen = fake_urlopen
         try:
             digest = nh.llm_digest(candidates, api_key="sk-test",
-                                   model="gpt-4o-mini",
+                                   model=model,
                                    base_url="https://api.openai.com/v1",
                                    now=NOW)
         finally:
@@ -547,6 +547,11 @@ class TestLlmDigest(unittest.TestCase):
         self.assertEqual(req.get_header("Authorization"), "Bearer sk-test")
         body = json.loads(req.data)
         self.assertEqual(body["model"], "gpt-4o-mini")
+        # non-gpt-6 models keep today's body unchanged (prod until env switch)
+        self.assertEqual(body["max_tokens"], 1800)
+        self.assertEqual(body["temperature"], 0.3)
+        self.assertNotIn("reasoning_effort", body)
+        self.assertNotIn("max_completion_tokens", body)
         self.assertEqual(body["response_format"], {"type": "json_object"})
         payload = json.loads(
             body["messages"][1]["content"].split("\n\n")[0]
@@ -556,6 +561,25 @@ class TestLlmDigest(unittest.TestCase):
         # (literal 300, independent of the constant, plus the ellipsis marker)
         self.assertLessEqual(len(payload[0]["description"]), 300)
         self.assertTrue(payload[0]["description"].endswith("…"))
+
+    def test_request_shape_for_gpt6(self):
+        # gpt-6* rejects max_tokens and non-default temperature; reasoning
+        # "none" keeps the 1800 cap for content (probe P3, 2026-11-29)
+        content = json.dumps({
+            "overview": "Markets rose.",
+            "sections": [{"title": "📈 Market Pulse",
+                          "items": [{"guid": "g1", "summary":
+                                     "Stocks climbed on tech strength."}]}],
+        })
+        digest, req = self._call(content, model="gpt-6-luna")
+        self.assertEqual(digest["sections"][0]["items"][0]["guid"], "g1")
+        body = json.loads(req.data)
+        self.assertEqual(body["model"], "gpt-6-luna")
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("temperature", body)
+        self.assertEqual(body["max_completion_tokens"], 1800)
+        self.assertEqual(body["reasoning_effort"], "none")
+        self.assertEqual(body["response_format"], {"type": "json_object"})
 
     def test_non_json_content_falls_back_to_none(self):
         digest, _ = self._call("sorry, here is prose instead of JSON")
