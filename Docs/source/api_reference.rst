@@ -489,7 +489,7 @@ Available Models
      - Default model. 1M token context. No streaming.
    * - ``FinGPT-Light``
      - openai
-     - ``gpt-5.1-chat-latest``
+     - ``gpt-6-luna``
      - Faster, lighter. 128k token context.
    * - ``Buffet-Agent``
      - buffet
