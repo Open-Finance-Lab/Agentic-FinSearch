@@ -324,6 +324,14 @@ class AgentBudgetTests(SimpleTestCase):
         m_touch.assert_any_call(agent_budget._INFLIGHT_KEY, agent_budget._INFLIGHT_TTL)
 
 
+@override_settings(
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "agent-budget-defaults-tests",
+        }
+    }
+)
 class AgentBudgetDefaultsTests(SimpleTestCase):
     """The shipped defaults ARE the prod limits (prod sets no AGENT_* env).
 

@@ -335,21 +335,20 @@ def chat_response(request: HttpRequest) -> JsonResponse:
         integration = get_context_integration()
         context_mgr = get_context_manager()
 
-        context_mgr.update_metadata(
-            session_id=session_id,
-            mode=ContextMode.THINKING,
-            current_url=current_url,
-            user_timezone=params.get('user_timezone'),
-            user_time=params.get('user_time')
-        )
-
         models = [m.strip() for m in selected_models.split(',') if m.strip()]
         responses = {}
 
         try:
             with agent_run_slot(get_request_identity(request)):
-                # Record the question only once a slot is granted: a rejected
-                # request must not leave an orphan user turn in the history.
+                # Touch session state only once a slot is granted: a rejected
+                # request must not switch mode/URL or leave an orphan user turn.
+                context_mgr.update_metadata(
+                    session_id=session_id,
+                    mode=ContextMode.THINKING,
+                    current_url=current_url,
+                    user_timezone=params.get('user_timezone'),
+                    user_time=params.get('user_time')
+                )
                 context_mgr.add_user_message(session_id, question)
                 messages = context_mgr.get_formatted_messages_for_api(session_id)
                 for model in models:
@@ -442,22 +441,21 @@ def adv_response(request: HttpRequest) -> JsonResponse:
         integration = get_context_integration()
         context_mgr = get_context_manager()
 
-        context_mgr.update_metadata(
-            session_id=session_id,
-            mode=ContextMode.RESEARCH,
-            current_url=current_url,
-            user_timezone=params.get('user_timezone'),
-            user_time=params.get('user_time')
-        )
-
         models = [m.strip() for m in selected_models.split(',') if m.strip()]
         responses = {}
         all_sources = []
 
         try:
             with agent_run_slot(get_request_identity(request)):
-                # Record the question only once a slot is granted: a rejected
-                # request must not leave an orphan user turn in the history.
+                # Touch session state only once a slot is granted: a rejected
+                # request must not switch mode/URL or leave an orphan user turn.
+                context_mgr.update_metadata(
+                    session_id=session_id,
+                    mode=ContextMode.RESEARCH,
+                    current_url=current_url,
+                    user_timezone=params.get('user_timezone'),
+                    user_time=params.get('user_time')
+                )
                 context_mgr.add_user_message(session_id, question)
                 messages = context_mgr.get_formatted_messages_for_api(session_id)
                 for model in models:

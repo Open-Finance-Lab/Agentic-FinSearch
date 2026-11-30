@@ -282,7 +282,11 @@ def agent_run_slot(identity: str):
         _safe_decr(_INFLIGHT_KEY)
         raise identity_over(identity_runs)
 
-    # (3) global daily ceiling. On reject, roll back this run's global tick
+    # (3) global daily ceiling. Accepted edge race: between the identity incr
+    # above and the rollback below, the identity counter reads one high, so a
+    # concurrent request from the SAME identity at its own budget edge can be
+    # rejected as "identity". Needs both caps at the edge at once; low impact.
+    # On reject, roll back this run's global tick
     # (the counter sits AT the ceiling instead of inflating past it), its
     # identity tick (the run never happened, through no fault of the caller)
     # and its in-flight slot.
