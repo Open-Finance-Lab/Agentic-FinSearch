@@ -112,6 +112,28 @@ class TestNonStreamSlotReject(SimpleTestCase):
             resp = views.chat_response(req)
         _assert_daily_budget(self, resp)
 
+    def test_adv_response_429_on_budget_exceeded(self):
+        req = self._req('/get_adv_response/')
+        with patch('api.views.agent_run_slot', _rejecting_slot(BudgetExceeded())), \
+             patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'), \
+             patch('api.views.seconds_until_utc_reset', return_value=4321):
+            resp = views.adv_response(req)
+        _assert_daily_budget(self, resp)
+
+    def test_budget_exceeded_retry_after_wins_over_fresh_clock(self):
+        # The slot's own retry_after (same clock as the counter key) is used,
+        # not a second clock read that could land past midnight.
+        req = self._req('/get_chat_response/')
+        with patch('api.views.agent_run_slot',
+                   _rejecting_slot(BudgetExceeded(retry_after=17))), \
+             patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'), \
+             patch('api.views.seconds_until_utc_reset', return_value=86399):
+            resp = views.chat_response(req)
+        self.assertEqual(resp.status_code, 429)
+        self.assertEqual(resp['Retry-After'], '17')
+
 
 class TestStreamSlotReject(SimpleTestCase):
     """Streaming agent views enter the slot synchronously at the top, before
@@ -147,6 +169,15 @@ class TestStreamSlotReject(SimpleTestCase):
              patch('api.views.get_context_integration'):
             resp = views.adv_response_stream(req)
         self._assert_busy(resp)
+
+    def test_chat_response_stream_429_on_budget_exceeded(self):
+        req = self._req('/get_chat_response_stream/')
+        with patch('api.views.agent_run_slot', _rejecting_slot(BudgetExceeded())), \
+             patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'), \
+             patch('api.views.seconds_until_utc_reset', return_value=4321):
+            resp = views.chat_response_stream(req)
+        _assert_daily_budget(self, resp)
 
     def test_adv_response_stream_429_on_budget_exceeded(self):
         req = self._req('/get_adv_response_stream/')

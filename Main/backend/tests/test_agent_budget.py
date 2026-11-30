@@ -306,12 +306,18 @@ class AgentBudgetDefaultsTests(SimpleTestCase):
         with mock.patch.dict("os.environ", {"AGENT_X": "0"}):
             self.assertEqual(agent_budget._env_int("AGENT_X", 7), 0)
 
-    def test_env_int_malformed_falls_back_instead_of_crashing_import(self):
-        for bad in ("200/day", "-5", "abc"):
+    def test_env_int_strips_inline_comment(self):
+        # --env-file passes "0  # kill" through verbatim; it must still read 0.
+        with mock.patch.dict("os.environ", {"AGENT_X": "0  # kill"}):
+            self.assertEqual(agent_budget._env_int("AGENT_X", 7), 0)
+
+    def test_env_int_malformed_fails_closed_instead_of_crashing_import(self):
+        # A typo in a spend cap must stop runs visibly, not keep the default.
+        for bad in ("200/day", "-5", "off", "0."):
             with self.subTest(bad=bad), \
                     mock.patch.dict("os.environ", {"AGENT_X": bad}), \
-                    self.assertLogs("api.agent_budget", level="WARNING"):
-                self.assertEqual(agent_budget._env_int("AGENT_X", 7), 7)
+                    self.assertLogs("api.agent_budget", level="ERROR"):
+                self.assertEqual(agent_budget._env_int("AGENT_X", 7), 0)
 
     def test_env_example_matches_code_defaults(self):
         # The commented knobs in .env.production.example must not drift from
@@ -329,6 +335,22 @@ class AgentBudgetDefaultsTests(SimpleTestCase):
             "AGENT_DAILY_RUN_BUDGET": str(agent_budget.DEFAULT_DAILY_RUN_BUDGET),
             "AGENT_GLOBAL_DAILY_CEILING": str(agent_budget.DEFAULT_GLOBAL_DAILY_CEILING),
         })
+
+    def test_budget_rejection_retry_after_uses_the_slot_clock(self):
+        # The rejection carries Retry-After from the same clock read that
+        # picked the day's counter key, so a cap hit at 23:59:30 says 30s
+        # even if the response is built after midnight.
+        from datetime import datetime, timezone
+        fixed = datetime(2026, 11, 29, 23, 59, 30, tzinfo=timezone.utc)
+        cache.clear()
+        with mock.patch.object(agent_budget, "datetime") as m_dt, \
+                mock.patch.object(agent_budget, "AGENT_GLOBAL_DAILY_CEILING", 0):
+            m_dt.now.return_value = fixed
+            with self.assertRaises(agent_budget.BudgetExceeded) as ctx:
+                with agent_budget.agent_run_slot("ip:9.9.9.9"):
+                    pass
+        cache.clear()
+        self.assertEqual(ctx.exception.retry_after, 30)
 
     def test_seconds_until_utc_reset_points_at_next_midnight(self):
         from datetime import datetime, timezone

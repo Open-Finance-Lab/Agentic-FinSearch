@@ -628,8 +628,15 @@ async function handleChatResponse(question, promptMode = false, useStreaming = t
         onError: (error) => {
           console.error('Streaming error:', error);
           responseElement.style.display = 'block';
-          responseElement.innerHTML = `<strong>FinSearch:</strong> Failed to load response (streaming error).`;
-          loadingCard.fail('Streaming error');
+          if (error && error.userMessage) {
+            // Fixed client-side text (slotRejection.js); append as text, not HTML.
+            responseElement.innerHTML = '<strong>FinSearch:</strong> ';
+            responseElement.append(error.userMessage);
+            loadingCard.fail('Unavailable');
+          } else {
+            responseElement.innerHTML = `<strong>FinSearch:</strong> Failed to load response (streaming error).`;
+            loadingCard.fail('Streaming error');
+          }
         },
         onStatus: (status) => {
           pushAgentStatus(status);

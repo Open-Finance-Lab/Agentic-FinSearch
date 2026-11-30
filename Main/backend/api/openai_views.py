@@ -72,23 +72,25 @@ def _busy_response() -> JsonResponse:
     return resp
 
 
-def _daily_budget_response() -> JsonResponse:
+def _daily_budget_response(retry_after=None) -> JsonResponse:
     """OpenAI-style 429 for a daily-cap rejection. It lasts until 00:00 UTC,
-    so Retry-After points at the reset rather than inviting 30s retries."""
+    so Retry-After points at the reset. Stock OpenAI SDKs ignore Retry-After
+    over 60s and still retry twice; accepted, since rejected attempts only
+    bump the caller's own identity counter."""
     resp = JsonResponse(
         {'error': {'message': 'Daily agent run limit reached; resets at 00:00 UTC.',
                    'type': 'requests',
                    'code': 'daily_budget_exceeded'}},
         status=429,
     )
-    resp['Retry-After'] = str(seconds_until_utc_reset())
+    resp['Retry-After'] = str(retry_after or seconds_until_utc_reset())
     return resp
 
 
 def _slot_rejected_response(exc: Exception) -> JsonResponse:
     """Map an agent_run_slot rejection to its response (always RETURN it)."""
     if isinstance(exc, BudgetExceeded):
-        return _daily_budget_response()
+        return _daily_budget_response(getattr(exc, 'retry_after', None))
     return _busy_response()
 
 
@@ -336,7 +338,8 @@ def _handle_sync(context_mgr, integration, session_id, question, messages, model
         # agent slot exactly like the 5 main agent views. Without it, /v1
         # callers escape the concurrency (3) + daily caps entirely. The slot is
         # entered synchronously around the actual agent execution and released
-        # on exit; a rejection returns an OpenAI-style 503 (never a 500).
+        # on exit; a rejection returns an OpenAI-style 503 (concurrency) or
+        # 429 (daily cap), never a 500.
         identity = get_request_identity(request) if request is not None else "ip:unknown"
         try:
             with agent_run_slot(identity):

@@ -2,6 +2,7 @@
 
 import { buildBackendUrl, authFetch } from './backendConfig.js';
 import { createSSEParser } from './sse.js';
+import { slotRejectionMessage } from './slotRejection.js';
 
 // Session ID management
 let currentSessionId = sessionStorage.getItem('fingpt_session_id');
@@ -302,12 +303,16 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
             body: requestBody,
             signal: abortController.signal,
         })
-            .then(response => {
+            .then(async response => {
                 if (!response.ok) {
                     // EventSource treated a non-200 as fatal (readyState
-                    // CLOSED) — no retry.
-                    const err = new Error('Connection closed unexpectedly');
+                    // CLOSED) — no retry. A budget/busy rejection gets
+                    // readable text instead of the generic message.
+                    const body = await response.json().catch(() => null);
+                    const userMessage = slotRejectionMessage(response.status, body);
+                    const err = new Error(userMessage || 'Connection closed unexpectedly');
                     err.isFatalSSE = true;
+                    if (userMessage) err.userMessage = userMessage;
                     throw err;
                 }
                 console.log('SSE stream connected successfully');
@@ -344,7 +349,9 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
                     finished = true;
                     console.error('SSE connection closed');
                     if (typeof onError === 'function') {
-                        onError(new Error('Connection closed unexpectedly'));
+                        const fatal = new Error(error.userMessage || 'Connection closed unexpectedly');
+                        if (error.userMessage) fatal.userMessage = error.userMessage;
+                        onError(fatal);
                     }
                     return;
                 }

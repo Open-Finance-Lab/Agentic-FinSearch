@@ -130,22 +130,22 @@ def _busy_response() -> JsonResponse:
     return resp
 
 
-def _daily_budget_response() -> JsonResponse:
+def _daily_budget_response(retry_after=None) -> JsonResponse:
     """429 for a daily-cap rejection: it lasts until 00:00 UTC, not 30s, so
-    Retry-After points at the reset instead of inviting retries all day."""
+    Retry-After points at the reset and well-behaved clients stop retrying."""
     resp = JsonResponse(
         {'error': 'daily_budget',
          'message': 'Daily agent run limit reached; resets at 00:00 UTC.'},
         status=429,
     )
-    resp['Retry-After'] = str(seconds_until_utc_reset())
+    resp['Retry-After'] = str(retry_after or seconds_until_utc_reset())
     return resp
 
 
 def _slot_rejected_response(exc: Exception) -> JsonResponse:
     """Map an agent_run_slot rejection to its response (always RETURN it)."""
     if isinstance(exc, BudgetExceeded):
-        return _daily_budget_response()
+        return _daily_budget_response(getattr(exc, 'retry_after', None))
     return _busy_response()
 
 

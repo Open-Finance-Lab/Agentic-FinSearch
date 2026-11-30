@@ -33,7 +33,15 @@ logger = logging.getLogger(__name__)
 
 
 class BudgetExceeded(Exception):
-    """A daily run ceiling (per-identity or global) was reached."""
+    """A daily run ceiling (per-identity or global) was reached.
+
+    ``retry_after`` is the seconds until the counters that rejected the run
+    roll over, measured from the same clock read that chose the day's key, so
+    a rejection at 23:59:59 can't be told to wait a whole day."""
+
+    def __init__(self, *args, retry_after=None):
+        super().__init__(*args)
+        self.retry_after = retry_after
 
 
 class ConcurrencyExceeded(Exception):
@@ -58,12 +66,15 @@ DEFAULT_GLOBAL_DAILY_CEILING = 200
 
 
 def _env_int(name: str, default: int) -> int:
-    """Read a non-negative int knob from env, falling back to ``default``.
+    """Read a non-negative int knob from env; unset or blank -> ``default``.
 
-    ``0`` is valid and acts as a kill switch (every run is rejected). A blank
-    or malformed value logs a warning and uses the default instead of raising
-    at import (which would take down every worker importing views)."""
-    raw = os.getenv(name, "").strip()
+    ``0`` is valid: AGENT_GLOBAL_DAILY_CEILING=0 is the kill switch (every run
+    gets the daily-cap 429). An inline ``# comment`` is stripped, since
+    ``--env-file`` passes it through verbatim. Any other malformed value FAILS
+    CLOSED to 0 with an ERROR log: for a spend cap, a typo must stop runs
+    visibly, never silently keep billing at the default. (Raising at import
+    would instead take down every worker, including non-agent endpoints.)"""
+    raw = os.getenv(name, "").split("#", 1)[0].strip()
     if not raw:
         return default
     try:
@@ -72,8 +83,8 @@ def _env_int(name: str, default: int) -> int:
             raise ValueError
         return value
     except ValueError:
-        logger.warning("%s=%r is not a non-negative integer; using default %s", name, raw, default)
-        return default
+        logger.error("%s=%r is not a non-negative integer; failing closed to 0", name, raw)
+        return 0
 
 
 # Read at module level so tests can monkeypatch the module attributes.
@@ -94,16 +105,19 @@ _INFLIGHT_TTL = 1800  # seconds (30 min)
 _DAILY_TTL = 60 * 60 * 26  # ~26h, so a UTC-day counter outlives its day
 
 
-def _utc_date() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+def _utc_date(now=None) -> str:
+    return (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
 
 
-def seconds_until_utc_reset() -> int:
-    """Seconds until the daily counters roll over (next 00:00 UTC), min 1.
+def seconds_until_utc_reset(now=None) -> int:
+    """Seconds from ``now`` (default: current time) to the next 00:00 UTC, min 1.
 
-    Used as Retry-After on a BudgetExceeded rejection so clients don't retry a
-    daily cap every 30s (each retry would also bump the identity counter)."""
-    now = datetime.now(timezone.utc)
+    Used as Retry-After on a BudgetExceeded rejection so well-behaved clients
+    don't retry a daily cap every 30s. (Stock OpenAI SDKs ignore a Retry-After
+    over 60s and still retry a 429 up to twice; those few extra hits only bump
+    the caller's own identity counter, never the global ceiling.)"""
+    if now is None:
+        now = datetime.now(timezone.utc)
     midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     return max(1, int((midnight - now).total_seconds()))
 
@@ -169,7 +183,8 @@ def agent_run_slot(identity: str):
     the daily counters are NOT decremented on normal completion (they count
     runs/day, not in-flight work).
     """
-    date = _utc_date()
+    now = datetime.now(timezone.utc)
+    date = _utc_date(now)
     global_key = f"agent:runs:{date}"
     identity_key = f"agent:runs:{date}:{identity}"
 
@@ -201,7 +216,8 @@ def agent_run_slot(identity: str):
             global_runs, AGENT_GLOBAL_DAILY_CEILING,
         )
         raise BudgetExceeded(
-            f"global daily ceiling reached (max {AGENT_GLOBAL_DAILY_CEILING})"
+            f"global daily ceiling reached (max {AGENT_GLOBAL_DAILY_CEILING})",
+            retry_after=seconds_until_utc_reset(now),
         )
 
     # (3) per-identity daily budget.
@@ -218,7 +234,8 @@ def agent_run_slot(identity: str):
         )
         raise BudgetExceeded(
             f"daily run budget reached for {identity} "
-            f"(max {AGENT_DAILY_RUN_BUDGET})"
+            f"(max {AGENT_DAILY_RUN_BUDGET})",
+            retry_after=seconds_until_utc_reset(now),
         )
 
     try:
