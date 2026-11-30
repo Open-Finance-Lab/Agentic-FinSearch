@@ -594,20 +594,30 @@ class TestCallLlm(unittest.TestCase):
                 self.assertEqual(body["max_completion_tokens"], cap)
                 self.assertEqual(body["reasoning_effort"], effort)
 
-    def test_http_400_body_reaches_the_error(self):
-        # the reason OpenAI gives (e.g. unsupported_parameter) must be visible
+    def test_http_error_body_is_logged_not_raised(self):
+        # the reason OpenAI gives (e.g. unsupported_parameter) must reach the
+        # operator log, but never the RuntimeError: that text becomes
+        # status_reason in the served signals artifact, and a 401 body echoes
+        # a masked key
         def reject(*args, **kwargs):
             # a fresh error per attempt, as urllib raises; a body reads once
             raise ns.urllib.error.HTTPError(
                 "https://api.openai.com/v1/chat/completions", 400,
                 "Bad Request", {},
-                io.BytesIO(b'{"error":{"code":"unsupported_parameter"}}'))
+                io.BytesIO(b'{"error":{"code":"unsupported_parameter",'
+                           b'"message":"key sk-proj-abc***wxyz"}}'))
         with unittest.mock.patch.object(ns.urllib.request, "urlopen",
                                         side_effect=reject), \
-                unittest.mock.patch.object(ns.time, "sleep"):
+                unittest.mock.patch.object(ns.time, "sleep"), \
+                unittest.mock.patch.object(ns, "log") as mock_log:
             with self.assertRaises(RuntimeError) as ctx:
                 ns.call_llm(self._cfg(), "sys", "usr")
-        self.assertIn("unsupported_parameter", str(ctx.exception))
+        logged = " ".join(c.args[0] for c in mock_log.call_args_list)
+        self.assertIn("unsupported_parameter", logged)
+        self.assertNotIn("sk-proj", logged)
+        self.assertIn("sk-[redacted]", logged)
+        self.assertNotIn("unsupported_parameter", str(ctx.exception))
+        self.assertNotIn("sk-", str(ctx.exception))
 
     def test_raises_runtime_error_after_retries(self):
         with unittest.mock.patch.object(

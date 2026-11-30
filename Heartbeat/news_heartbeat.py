@@ -671,15 +671,24 @@ _EFFORT_NONE_PREFIXES = ("gpt-6", "gpt-5.")
 _EFFORT_LOW_PREFIXES = ("gpt-5", "o1", "o3", "o4")
 
 
+_KEY_LIKE = re.compile(r"sk-[A-Za-z0-9_*.-]+")
+
+
 def _http_error_detail(exc):
-    # OpenAI names the rejected parameter in the 400 body; without it the log
-    # says only "HTTP Error 400: Bad Request" and the fallback looks routine
+    """The start of an HTTP error's body, for the operator log ONLY.
+
+    OpenAI names the rejected parameter in a 400 body; without it the log
+    says only "HTTP Error 400: Bad Request" and the fallback looks routine.
+    The body is upstream text (a 401 echoes a masked key), so it never goes
+    into an artifact or status_reason, and key-shaped strings are redacted.
+    """
     if not isinstance(exc, urllib.error.HTTPError):
         return ""
     try:
-        return " body=" + exc.read(300).decode("utf-8", "replace")
+        body = exc.read(300).decode("utf-8", "replace")
     except (OSError, ValueError, AttributeError):
         return ""
+    return " body=" + _KEY_LIKE.sub("sk-[redacted]", body)
 
 
 def _model_params(model):

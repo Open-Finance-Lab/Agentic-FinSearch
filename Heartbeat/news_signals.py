@@ -420,15 +420,24 @@ _EFFORT_NONE_PREFIXES = ("gpt-6", "gpt-5.")
 _EFFORT_LOW_PREFIXES = ("gpt-5", "o1", "o3", "o4")
 
 
+_KEY_LIKE = re.compile(r"sk-[A-Za-z0-9_*.-]+")
+
+
 def _http_error_detail(exc):
-    # OpenAI names the rejected parameter in the 400 body; without it the log
-    # says only "HTTP Error 400: Bad Request" and the fallback looks routine
+    """The start of an HTTP error's body, for the operator log ONLY.
+
+    OpenAI names the rejected parameter in a 400 body; without it the log
+    says only "HTTP Error 400: Bad Request" and the fallback looks routine.
+    The body is upstream text (a 401 echoes a masked key), so it never goes
+    into an artifact or status_reason, and key-shaped strings are redacted.
+    """
     if not isinstance(exc, urllib.error.HTTPError):
         return ""
     try:
-        return " body=" + exc.read(300).decode("utf-8", "replace")
+        body = exc.read(300).decode("utf-8", "replace")
     except (OSError, ValueError, AttributeError):
         return ""
+    return " body=" + _KEY_LIKE.sub("sk-[redacted]", body)
 
 
 def _model_params(model):
@@ -469,10 +478,14 @@ def call_llm(cfg, system, user):
             return out
         except (urllib.error.URLError, OSError, TimeoutError, ValueError,
                 KeyError, IndexError, TypeError) as exc:
-            last = f"{exc!r}{_http_error_detail(exc)}"
+            last = exc
+            # the body goes to the operator log only: the RuntimeError below
+            # becomes status_reason in the served signals artifact
+            log(f"WARN LLM attempt {attempt + 1} failed: {exc!r}"
+                f"{_http_error_detail(exc)}")
             if attempt < LLM_RETRIES:
                 time.sleep(2)
-    raise RuntimeError(f"LLM call failed after {1 + LLM_RETRIES} attempts: {last}")
+    raise RuntimeError(f"LLM call failed after {1 + LLM_RETRIES} attempts: {last!r}")
 
 
 def derive_label(score, threshold):
