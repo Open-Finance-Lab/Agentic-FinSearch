@@ -594,6 +594,50 @@ class TestLlmDigest(unittest.TestCase):
         self.assertNotIn("temperature", body)
         self.assertEqual(body["max_completion_tokens"], 1800)
         self.assertEqual(body["reasoning_effort"], "none")
+        # the body names the same stripped model the gate saw
+        self.assertEqual(body["model"], "GPT-6-luna")
+
+    def test_other_reasoning_families_get_reasoning_params(self):
+        # gpt-5.x and the older reasoning families reject max_tokens and a
+        # non-default temperature too; only gating gpt-6 sent them a 400 and a
+        # silent extractive fallback
+        content = json.dumps({
+            "overview": "Markets rose.",
+            "sections": [{"title": "📈 Market Pulse",
+                          "items": [{"guid": "g1", "summary":
+                                     "Stocks climbed on tech strength."}]}],
+        })
+        for model, effort, cap in (("gpt-5.4-mini", "none", 1800),
+                                   ("gpt-5-mini", "low", 3600),
+                                   ("o3", "low", 3600)):
+            with self.subTest(model=model):
+                _, req = self._call(content, model=model)
+                body = json.loads(req.data)
+                self.assertNotIn("max_tokens", body)
+                self.assertNotIn("temperature", body)
+                self.assertEqual(body["max_completion_tokens"], cap)
+                self.assertEqual(body["reasoning_effort"], effort)
+
+    def test_http_400_body_is_logged(self):
+        # an unsupported-parameter 400 must say so in the log, not just
+        # "HTTP Error 400: Bad Request" before a routine-looking fallback
+        import io
+
+        def reject(req, timeout=None):
+            raise urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {},
+                io.BytesIO(b'{"error":{"code":"unsupported_parameter"}}'))
+
+        with unittest.mock.patch.object(nh.urllib.request, "urlopen",
+                                        side_effect=reject), \
+                unittest.mock.patch.object(nh, "log") as mock_log:
+            digest = nh.llm_digest([story(guid="g1")], api_key="sk-test",
+                                   model="gpt-4o-mini",
+                                   base_url="https://api.openai.com/v1",
+                                   now=NOW)
+        self.assertIsNone(digest)
+        logged = " ".join(c.args[0] for c in mock_log.call_args_list)
+        self.assertIn("unsupported_parameter", logged)
 
     def test_non_json_content_falls_back_to_none(self):
         digest, _ = self._call("sorry, here is prose instead of JSON")

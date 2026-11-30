@@ -409,18 +409,43 @@ def build_prompt(cands, now, desc_cap):
     return system, json.dumps(payload, ensure_ascii=False)
 
 
+# Reasoning model families reject max_tokens and any non-default temperature.
+# gpt-6* and gpt-5.x (5.1 and later) accept reasoning_effort "none", which
+# keeps the whole cap for content (probes P3/P6, 2026-11-29). The original
+# gpt-5 family and the o-series reject "none"; "low" is the lowest effort they
+# all accept, so they get it with double the cap as reasoning headroom (the
+# probe-decision table in Docs/superpowers/plans/2026-11-29-openai-model-swap.md).
+# Anything else keeps the classic body.
+_EFFORT_NONE_PREFIXES = ("gpt-6", "gpt-5.")
+_EFFORT_LOW_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+
+
+def _http_error_detail(exc):
+    # OpenAI names the rejected parameter in the 400 body; without it the log
+    # says only "HTTP Error 400: Bad Request" and the fallback looks routine
+    if not isinstance(exc, urllib.error.HTTPError):
+        return ""
+    try:
+        return " body=" + exc.read(300).decode("utf-8", "replace")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
 def _model_params(model):
-    # gated by name so prod's current model keeps today's body until the env
-    # switch (Docs/superpowers/plans/2026-11-29-openai-model-swap.md, Task 3)
-    if (model or "").strip().lower().startswith("gpt-6"):
+    name = (model or "").strip().lower()
+    if name.startswith(_EFFORT_NONE_PREFIXES):
         return {"max_completion_tokens": 2000, "reasoning_effort": "none"}
+    if name.startswith(_EFFORT_LOW_PREFIXES):
+        return {"max_completion_tokens": 4000, "reasoning_effort": "low"}
     return {"temperature": 0.2, "max_tokens": 2000}
 
 
 def call_llm(cfg, system, user):
+    # one normalized name for both the parameter gate and the request body
+    model = (cfg["model"] or "").strip()
     body = json.dumps({
-        "model": cfg["model"],
-        **_model_params(cfg["model"]),
+        "model": model,
+        **_model_params(model),
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system},
@@ -444,10 +469,10 @@ def call_llm(cfg, system, user):
             return out
         except (urllib.error.URLError, OSError, TimeoutError, ValueError,
                 KeyError, IndexError, TypeError) as exc:
-            last = exc
+            last = f"{exc!r}{_http_error_detail(exc)}"
             if attempt < LLM_RETRIES:
                 time.sleep(2)
-    raise RuntimeError(f"LLM call failed after {1 + LLM_RETRIES} attempts: {last!r}")
+    raise RuntimeError(f"LLM call failed after {1 + LLM_RETRIES} attempts: {last}")
 
 
 def derive_label(score, threshold):

@@ -1,4 +1,5 @@
 """Unit tests for news_signals.py (signals spec 2026-07-06, amended)."""
+import io
 import json
 import sys
 import unittest
@@ -579,6 +580,34 @@ class TestCallLlm(unittest.TestCase):
         self.assertNotIn("temperature", body)
         self.assertEqual(body["max_completion_tokens"], 2000)
         self.assertEqual(body["reasoning_effort"], "none")
+        # the body names the same stripped model the gate saw
+        self.assertEqual(body["model"], "GPT-6-luna")
+
+    def test_other_reasoning_families_get_reasoning_params(self):
+        for model, effort, cap in (("gpt-5.4-mini", "none", 2000),
+                                   ("gpt-5-mini", "low", 4000),
+                                   ("o3", "low", 4000)):
+            with self.subTest(model=model):
+                body = self._sent_body(model)
+                self.assertNotIn("max_tokens", body)
+                self.assertNotIn("temperature", body)
+                self.assertEqual(body["max_completion_tokens"], cap)
+                self.assertEqual(body["reasoning_effort"], effort)
+
+    def test_http_400_body_reaches_the_error(self):
+        # the reason OpenAI gives (e.g. unsupported_parameter) must be visible
+        def reject(*args, **kwargs):
+            # a fresh error per attempt, as urllib raises; a body reads once
+            raise ns.urllib.error.HTTPError(
+                "https://api.openai.com/v1/chat/completions", 400,
+                "Bad Request", {},
+                io.BytesIO(b'{"error":{"code":"unsupported_parameter"}}'))
+        with unittest.mock.patch.object(ns.urllib.request, "urlopen",
+                                        side_effect=reject), \
+                unittest.mock.patch.object(ns.time, "sleep"):
+            with self.assertRaises(RuntimeError) as ctx:
+                ns.call_llm(self._cfg(), "sys", "usr")
+        self.assertIn("unsupported_parameter", str(ctx.exception))
 
     def test_raises_runtime_error_after_retries(self):
         with unittest.mock.patch.object(
