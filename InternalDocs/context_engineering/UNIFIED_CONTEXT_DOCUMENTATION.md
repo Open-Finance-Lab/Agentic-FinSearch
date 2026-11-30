@@ -107,7 +107,7 @@ CACHES = {
       "content": "Assistant's response",
       "timestamp": "2026-02-03T12:01:30+00:00",
       "metadata": {
-        "model": "gpt-4o-mini",
+        "model": "gpt-6-luna",
         "sources_used": [...],
         "tools_used": ["web_search"],
         "response_time_ms": 1250
@@ -215,7 +215,7 @@ response = llm_client.generate(system_prompt, messages)
 context_mgr.add_assistant_message(
     session_id=session_id,
     content=response,
-    model="gpt-4o-mini",
+    model="gpt-6-luna",
     sources_used=[{"title": "...", "url": "..."}],
     tools_used=["web_search"],
     response_time_ms=850

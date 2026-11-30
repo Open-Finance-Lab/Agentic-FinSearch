@@ -49,7 +49,7 @@ research_engine.run_iterative_research_streaming()
 
 ### `datascraper/research_engine.py`
 - **`_call_synthesis_streaming()`** — New helper for streaming synthesis calls with temperature retry
-- **`_call_planner()`** — Added temperature retry (gpt-5-mini rejects `temperature=0.0`)
+- **`_call_planner()`** — Added temperature retry (for gpt-5-mini, now retired; the current planner gpt-6-luna also rejects `temperature=0.0`)
 - **`_call_synthesis()`** — Added temperature retry (gpt-5.2-chat-latest rejects `temperature=0.2`)
 - **`Synthesizer._build_synthesis_messages()`** — DRY helper for message construction
 - **`Synthesizer.synthesize_streaming()`** — Async generator yielding tokens with non-streaming fallback; explicit `stream.close()` in `finally` block
@@ -94,7 +94,7 @@ research_engine.run_iterative_research_streaming()
 ## Bugs Encountered & Fixes
 
 ### 1. Temperature rejection by OpenAI models
-**Symptom**: `400 Bad Request` on `_call_planner` (gpt-5-mini, temp=0.0) and `_call_synthesis`/`_call_synthesis_streaming` (gpt-5.2-chat-latest, temp=0.2).
+**Symptom**: `400 Bad Request` on `_call_planner` (gpt-5-mini, now retired, temp=0.0; the current planner gpt-6-luna also rejects it) and `_call_synthesis`/`_call_synthesis_streaming` (gpt-5.2-chat-latest, temp=0.2).
 **Fix**: Try/except that retries without the `temperature` parameter when error message contains "temperature". Logged at INFO level.
 
 ### 2. Fallthrough logic: `got_any` vs `content_started`
