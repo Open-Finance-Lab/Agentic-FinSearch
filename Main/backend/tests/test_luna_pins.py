@@ -50,19 +50,66 @@ class _FakeClient:
 
 
 def test_planner_retries_without_temperature(monkeypatch):
+    # a model outside the known reasoning families that still rejects temperature=0.0
     from datascraper import research_engine
 
     sentinel = object()
     client = _FakeClient(sentinel)
     monkeypatch.setattr(research_engine, "_planner_client", client)
 
-    result = asyncio.run(research_engine._call_planner([{"role": "user", "content": "hi"}]))
+    result = asyncio.run(research_engine._call_planner(
+        [{"role": "user", "content": "hi"}], model="new-reasoning-model"))
 
     assert result is sentinel
     calls = client.completions.calls
     assert len(calls) == 2
     assert calls[0]["temperature"] == 0.0
     assert "temperature" not in calls[1]
+
+
+class _RecordingCompletions:
+    def __init__(self):
+        self.calls = []
+
+    async def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return object()
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-5.4-mini", "o3"])
+def test_reasoning_models_get_no_temperature_up_front(monkeypatch, model):
+    # luna rejects any non-default temperature; sending one costs a 400 and a retry per call
+    from datascraper import research_engine
+
+    completions = _RecordingCompletions()
+    client = type("C", (), {})()
+    client.chat = type("Chat", (), {})()
+    client.chat.completions = completions
+    monkeypatch.setattr(research_engine, "_planner_client", client)
+    msgs = [{"role": "user", "content": "hi"}]
+
+    asyncio.run(research_engine._call_planner(msgs, model=model))
+    asyncio.run(research_engine._call_synthesis(msgs, model))
+    asyncio.run(research_engine._call_synthesis_streaming(msgs, model))
+
+    assert len(completions.calls) == 3
+    assert all("temperature" not in c for c in completions.calls)
+
+
+def test_non_reasoning_models_keep_their_temperature(monkeypatch):
+    from datascraper import research_engine
+
+    completions = _RecordingCompletions()
+    client = type("C", (), {})()
+    client.chat = type("Chat", (), {})()
+    client.chat.completions = completions
+    monkeypatch.setattr(research_engine, "_planner_client", client)
+    msgs = [{"role": "user", "content": "hi"}]
+
+    asyncio.run(research_engine._call_planner(msgs, model="gpt-4.1"))
+    asyncio.run(research_engine._call_synthesis(msgs, "gpt-4.1"))
+
+    assert [c["temperature"] for c in completions.calls] == [0.0, 0.2]
 
 
 def test_planner_does_not_retry_unrelated_errors(monkeypatch):

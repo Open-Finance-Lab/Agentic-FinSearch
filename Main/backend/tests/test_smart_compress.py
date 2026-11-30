@@ -49,6 +49,7 @@ def test_compression_uses_utility_model(fake_client):
     assert kw["model"] == UTILITY_MODEL
     # Probe P2 decisions: luna rejects max_tokens and any non-default
     # temperature; compression keeps the model's default reasoning effort.
+    # "none" dropped most of a dense 10-K's numbers (url_tools comment).
     assert kw["max_completion_tokens"] == 6000
     assert "max_tokens" not in kw
     assert "temperature" not in kw

@@ -113,6 +113,11 @@ def _smart_compress(text: str, url: str) -> str:
         
         # gpt-6-luna (a reasoning model) rejects max_tokens and any non-default
         # temperature; reasoning effort stays at the model default (probe P2).
+        # Do not lower it: on a dense 60,000-char 10-K (Apple FY2023) the
+        # default used ~250 of the 6000 tokens on reasoning and finished "stop",
+        # while reasoning_effort "none" kept 11-31 of the page's numbers against
+        # 81-144 at the default (2026-11-30). The empty/length guard below
+        # covers the rare page that does exhaust the cap.
         response = client.chat.completions.create(
             model=UTILITY_MODEL,
             messages=[
