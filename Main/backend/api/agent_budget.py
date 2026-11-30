@@ -19,13 +19,16 @@ Three independent ceilings are enforced per run, in a fixed order so a
      expires mid-stream (which would reseed it at 0 and drift the cap); a
      release that is skipped (crash, missed finally) still self-heals within
      the TTL instead of wedging the slot for ~26h.
-  2. global daily — total runs community-wide for the current UTC day.
-  3. per-identity — runs for one identity (``ip:<addr>`` today) for the day.
+  2. per-identity — runs for one identity (``ip:<addr>`` today) for the day.
+     Checked before the global counter so an over-budget identity never
+     touches the shared ceiling.
+  3. global daily — total runs community-wide for the current UTC day.
 """
 import logging
+import math
 import os
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from django.core.cache import cache
 
@@ -33,17 +36,101 @@ logger = logging.getLogger(__name__)
 
 
 class BudgetExceeded(Exception):
-    """A daily run ceiling (per-identity or global) was reached."""
+    """A daily run ceiling (per-identity or global) was reached.
+
+    ``retry_after`` is the seconds until the counters that rejected the run
+    roll over, measured from the same clock read that chose the day's key, so
+    a rejection at 23:59:59 can't be told to wait a whole day.
+
+    ``scope`` is ``"global"`` (community-wide ceiling: nothing this caller
+    did) or ``"identity"`` (this caller's own daily budget), so the response
+    doesn't blame a user for a site-wide cap."""
+
+    def __init__(self, *args, retry_after=None, scope=None):
+        super().__init__(*args)
+        self.retry_after = retry_after
+        self.scope = scope
 
 
 class ConcurrencyExceeded(Exception):
     """Too many agent runs are in flight at once."""
 
 
+class AgentsDisabled(BudgetExceeded):
+    """Agent runs are switched off: a knob is 0 (kill switch) or malformed.
+
+    Subclasses BudgetExceeded so every existing ``except`` still catches it,
+    but views map it to its own response: unlike a daily cap it does not
+    reset at midnight, so it must not say so."""
+
+
+# Prod sets no AGENT_* env (verified 2026-11-29), so these defaults ARE the
+# production limits. The global ceiling is the real spend cap: the coarse-gate
+# bearer key ships in the public extension bundle, and a rotating proxy pool
+# sidesteps the per-identity budget (seen in prod logs, 2026-11). Observed use
+# is a handful of runs per week, so 200/day bounds a leaked-key bill with ample
+# headroom. Raise per deploy via env for a known event; don't bump these.
+#
+# Accepted trade-offs (until per-user tokens replace the shared key):
+#   * An abuser with the key and a few IPs can exhaust the global ceiling and
+#     lock everyone out until 00:00 UTC. A capped outage beats an uncapped bill.
+#   * The per-identity budget is per IP, so a group demo behind one NAT (lab
+#     Wi-Fi, classroom) shares 30 runs: raise AGENT_DAILY_RUN_BUDGET for it.
+#     The Discord Concierge calls over loopback with no client IP, so ALL its
+#     users share one bucket too (observed: ~3 agent runs in 9 days, 2026-11).
+#     Per-user tokens would give each caller its own identity.
+DEFAULT_MAX_CONCURRENCY = 3
+DEFAULT_DAILY_RUN_BUDGET = 30
+DEFAULT_GLOBAL_DAILY_CEILING = 200
+
+
+def _env_int(name: str, default: int):
+    """Read a non-negative int knob from env.
+
+    Unset or blank -> ``default``. An inline ``# comment`` and one pair of
+    surrounding quotes are stripped, since ``--env-file`` passes both through
+    verbatim. ``0`` is valid. Anything else malformed logs an ERROR and returns
+    ``None``; ``_resolve_limits`` turns that into a fail-closed kill switch."""
+    raw = os.getenv(name, "").split("#", 1)[0].strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        raw = raw[1:-1].strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+        if value < 0:
+            raise ValueError
+        return value
+    except ValueError:
+        logger.error("%s=%r is not a non-negative integer; agent runs disabled", name, raw)
+        return None
+
+
+def _resolve_limits():
+    """(concurrency, per-identity daily, global daily) from env.
+
+    Any knob set to 0 is a kill switch (see ``agents_disabled``). A malformed
+    value in ANY knob fails closed through the same switch (global ceiling ->
+    0, other knobs keep their defaults): for a spend cap a typo must stop runs
+    visibly, never silently keep billing at the default. (Raising at import
+    would instead take down every worker, including non-agent endpoints.)"""
+    concurrency = _env_int("AGENT_MAX_CONCURRENCY", DEFAULT_MAX_CONCURRENCY)
+    per_identity = _env_int("AGENT_DAILY_RUN_BUDGET", DEFAULT_DAILY_RUN_BUDGET)
+    global_daily = _env_int("AGENT_GLOBAL_DAILY_CEILING", DEFAULT_GLOBAL_DAILY_CEILING)
+    malformed = None in (concurrency, per_identity, global_daily)
+    return (
+        DEFAULT_MAX_CONCURRENCY if concurrency is None else concurrency,
+        DEFAULT_DAILY_RUN_BUDGET if per_identity is None else per_identity,
+        0 if malformed else global_daily,
+    )
+
+
 # Read at module level so tests can monkeypatch the module attributes.
-AGENT_MAX_CONCURRENCY = int(os.getenv("AGENT_MAX_CONCURRENCY", "3"))
-AGENT_DAILY_RUN_BUDGET = int(os.getenv("AGENT_DAILY_RUN_BUDGET", "100"))
-AGENT_GLOBAL_DAILY_CEILING = int(os.getenv("AGENT_GLOBAL_DAILY_CEILING", "2000"))
+AGENT_MAX_CONCURRENCY, AGENT_DAILY_RUN_BUDGET, AGENT_GLOBAL_DAILY_CEILING = _resolve_limits()
+logger.info(
+    "agent budget limits: concurrency=%s per_identity_daily=%s global_daily=%s",
+    AGENT_MAX_CONCURRENCY, AGENT_DAILY_RUN_BUDGET, AGENT_GLOBAL_DAILY_CEILING,
+)
 
 _INFLIGHT_KEY = "agent:inflight"
 # Comfortably longer than any single agent run / SSE stream. Refreshed on every
@@ -54,8 +141,27 @@ _INFLIGHT_TTL = 1800  # seconds (30 min)
 _DAILY_TTL = 60 * 60 * 26  # ~26h, so a UTC-day counter outlives its day
 
 
-def _utc_date() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+def agents_disabled() -> bool:
+    """True when any limit is 0: the kill switch, or a malformed knob."""
+    return 0 in (AGENT_MAX_CONCURRENCY, AGENT_DAILY_RUN_BUDGET, AGENT_GLOBAL_DAILY_CEILING)
+
+
+def _utc_date(now=None) -> str:
+    return (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+
+
+def seconds_until_utc_reset(now=None) -> int:
+    """Seconds from ``now`` (default: current time) to the next 00:00 UTC, min 1.
+
+    Used as Retry-After on a BudgetExceeded rejection so well-behaved clients
+    don't retry a daily cap every 30s. (Stock OpenAI SDKs ignore a Retry-After
+    over 60s and still retry a 429 up to twice; those few extra hits only bump
+    the caller's own identity counter, never the global ceiling.)"""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    # ceil: rounding down could point a client just before the rollover.
+    return max(1, math.ceil((midnight - now).total_seconds()))
 
 
 def _incr(key: str, ttl: int) -> int:
@@ -97,31 +203,56 @@ def _safe_decr(key: str):
         return None
 
 
-def _release_on_daily_reject(global_key: str):
-    """Roll back a run rejected by a daily ceiling: release its global tick and
-    its in-flight slot. The per-identity counter is intentionally NOT rolled
-    back — it counts this identity's own (already over-budget) attempts. Naming
-    the rollback set once keeps the global-ceiling and per-identity-budget
-    rejection paths from drifting (a rejected run must never burn the shared
-    ceiling, or one identity could DoS-amplify the community-wide cap)."""
-    _safe_decr(global_key)
-    _safe_decr(_INFLIGHT_KEY)
-
-
 @contextmanager
 def agent_run_slot(identity: str):
     """Reserve one agent run slot for ``identity`` or raise.
 
-    Order is load-bearing: concurrency is checked FIRST, so a concurrency
+    Order is load-bearing: read-only daily pre-checks first (steady-state
+    rejections touch no counter), then concurrency, so a concurrency
     rejection never increments (burns) the daily counters. On any daily
     rejection the in-flight slot taken in step (1) is released before
     raising. The in-flight slot is always released on exit via ``finally``;
     the daily counters are NOT decremented on normal completion (they count
     runs/day, not in-flight work).
     """
-    date = _utc_date()
+    # (0) kill switch — before any counter is touched, so a disabled server
+    # reports "disabled" rather than a transient busy or a midnight reset.
+    if agents_disabled():
+        raise AgentsDisabled("agent runs are disabled by configuration")
+
+    now = datetime.now(timezone.utc)
+    date = _utc_date(now)
     global_key = f"agent:runs:{date}"
     identity_key = f"agent:runs:{date}:{identity}"
+    retry_after = seconds_until_utc_reset(now)
+
+    def global_full(runs):
+        logger.warning("agent_run_slot: global daily ceiling hit (%s, max %s)",
+                       runs, AGENT_GLOBAL_DAILY_CEILING)
+        return BudgetExceeded(
+            f"global daily ceiling reached (max {AGENT_GLOBAL_DAILY_CEILING})",
+            retry_after=retry_after, scope="global",
+        )
+
+    def identity_over(runs):
+        logger.warning("agent_run_slot: daily budget hit for %s (%s, max %s)",
+                       identity, runs, AGENT_DAILY_RUN_BUDGET)
+        return BudgetExceeded(
+            f"daily run budget reached for {identity} (max {AGENT_DAILY_RUN_BUDGET})",
+            retry_after=retry_after, scope="identity",
+        )
+
+    # (pre) read-only daily checks: the steady-state rejection (a full global
+    # ceiling, or an identity already at its budget) touches NO counter, not
+    # even the in-flight one, so repeated rejected calls can't crowd real runs
+    # into "busy" or blame a user for a full site. The atomic incr checks
+    # below still decide races at the exact edge.
+    global_now = cache.get(global_key) or 0
+    if global_now >= AGENT_GLOBAL_DAILY_CEILING:
+        raise global_full(global_now)
+    identity_now = cache.get(identity_key) or 0
+    if identity_now >= AGENT_DAILY_RUN_BUDGET:
+        raise identity_over(identity_now)
 
     # (1) concurrency — checked before any daily counter is touched. Refresh
     # the key's TTL on every acquire so an active server never lets the
@@ -140,36 +271,31 @@ def agent_run_slot(identity: str):
             f"(max {AGENT_MAX_CONCURRENCY})"
         )
 
-    # (2) global daily ceiling.
-    global_runs = _incr(global_key, _DAILY_TTL)
-    if global_runs > AGENT_GLOBAL_DAILY_CEILING:
-        # Roll back this rejected run's own global tick so the counter sits AT
-        # the ceiling instead of inflating past it on every rejected attempt.
-        _release_on_daily_reject(global_key)
-        logger.warning(
-            "agent_run_slot: global daily ceiling hit (%s, max %s)",
-            global_runs, AGENT_GLOBAL_DAILY_CEILING,
-        )
-        raise BudgetExceeded(
-            f"global daily ceiling reached (max {AGENT_GLOBAL_DAILY_CEILING})"
-        )
-
-    # (3) per-identity daily budget.
+    # (2) per-identity daily budget — BEFORE the global counter, so an
+    # identity hammering past its own budget never touches the shared ceiling
+    # (not even a transient incr/decr that could wrongly reject someone else
+    # sitting right at the ceiling). Only a request that raced past the
+    # read-only pre-check lands here; its tick is left in place (the counter
+    # just records that the identity hit its budget).
     identity_runs = _incr(identity_key, _DAILY_TTL)
     if identity_runs > AGENT_DAILY_RUN_BUDGET:
-        # A rejected run must NOT burn the shared global ceiling — otherwise one
-        # identity over its own budget could exhaust the community-wide ceiling
-        # via rejected attempts (DoS amplification). The per-identity counter is
-        # intentionally left incremented: it counts this identity's attempts.
-        _release_on_daily_reject(global_key)
-        logger.warning(
-            "agent_run_slot: daily budget hit for %s (%s, max %s)",
-            identity, identity_runs, AGENT_DAILY_RUN_BUDGET,
-        )
-        raise BudgetExceeded(
-            f"daily run budget reached for {identity} "
-            f"(max {AGENT_DAILY_RUN_BUDGET})"
-        )
+        _safe_decr(_INFLIGHT_KEY)
+        raise identity_over(identity_runs)
+
+    # (3) global daily ceiling. Accepted edge race: between the identity incr
+    # above and the rollback below, the identity counter reads one high, so a
+    # concurrent request from the SAME identity at its own budget edge can be
+    # rejected as "identity". Needs both caps at the edge at once; low impact.
+    # On reject, roll back this run's global tick
+    # (the counter sits AT the ceiling instead of inflating past it), its
+    # identity tick (the run never happened, through no fault of the caller)
+    # and its in-flight slot.
+    global_runs = _incr(global_key, _DAILY_TTL)
+    if global_runs > AGENT_GLOBAL_DAILY_CEILING:
+        _safe_decr(global_key)
+        _safe_decr(identity_key)
+        _safe_decr(_INFLIGHT_KEY)
+        raise global_full(global_runs)
 
     try:
         yield

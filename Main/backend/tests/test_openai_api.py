@@ -427,8 +427,8 @@ class TestToolSourceExtraction:
 
 class TestBudgetEnforcement:
     """/v1/chat/completions sync handler must honor agent_run_slot: a slot
-    rejection (concurrency or daily budget) returns an OpenAI-style 503 with a
-    Retry-After header, NOT a 500 and NOT an unbounded agent run."""
+    rejection returns an OpenAI-style error with a Retry-After header (503 for
+    concurrency, 429 for a daily budget), NOT a 500 and NOT an unbounded run."""
 
     def _rejecting_slot(self, exc):
         """Drop-in for agent_run_slot whose __enter__ raises."""
@@ -472,7 +472,9 @@ class TestBudgetEnforcement:
         # The agent must NOT have been driven when the slot is rejected.
         mock_agent.assert_not_called()
 
-    def test_sync_handler_returns_503_on_budget_exceeded(self):
+    def test_sync_handler_returns_429_on_budget_exceeded(self):
+        # A daily cap lasts until 00:00 UTC: 429 + Retry-After at the reset,
+        # not the transient 503/30s used for concurrency.
         from api.agent_budget import BudgetExceeded
         from api.openai_views import _handle_sync
 
@@ -480,14 +482,20 @@ class TestBudgetEnforcement:
         with patch("api.openai_views.agent_run_slot",
                    self._rejecting_slot(BudgetExceeded())), \
              patch("api.openai_views.get_request_identity", return_value="ip:1.2.3.4"), \
-             patch("datascraper.datascraper.create_agent_response"):
+             patch("api.openai_views.seconds_until_utc_reset", return_value=4321), \
+             patch("datascraper.datascraper.create_agent_response") as mock_agent:
             response = _handle_sync(
                 context_mgr, integration, "test_session",
                 "What is AAPL price?", [], "FinGPT", mode
             )
 
-        assert response.status_code == 503
-        assert response["Retry-After"] == "30"
+        assert response.status_code == 429
+        assert response["Retry-After"] == "4321"
+        data = json.loads(response.content)
+        assert data["error"]["code"] == "daily_budget_exceeded"
+        assert response["x-should-retry"] == "false"
+        assert "message" in data["error"]
+        mock_agent.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

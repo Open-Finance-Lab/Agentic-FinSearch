@@ -2,6 +2,11 @@
 
 import { buildBackendUrl, authFetch } from './backendConfig.js';
 import { createSSEParser } from './sse.js';
+import { slotRejectionMessage } from './slotRejection.js';
+
+const STREAM_LOST_MESSAGE = 'The connection dropped before the answer finished. Please ask again.';
+const CONNECT_FAILED_MESSAGE = 'Could not reach FinSearch. Check your connection and ask again.';
+const STREAM_ERROR_MESSAGE = 'The answer was interrupted by a server error. Please ask again.';
 
 // Session ID management
 let currentSessionId = sessionStorage.getItem('fingpt_session_id');
@@ -105,7 +110,16 @@ function getChatResponse(question, selectedModel, promptMode, useRAG, useMCP) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildChatRequestBody(question, selectedModel, promptMode)),
     })
-        .then(response => response.json())
+        .then(async response => {
+            if (response.ok) return response.json();
+            // Never hand an error body to the success path (it has no
+            // `resp`). Known rejections carry readable text for the UI.
+            const body = await response.json().catch(() => null);
+            const userMessage = slotRejectionMessage(response.status, body);
+            const err = new Error(userMessage || `HTTP ${response.status}`);
+            if (userMessage) err.userMessage = userMessage;
+            throw err;
+        })
         .catch(error => {
             console.error('There was a problem with your fetch operation:', error);
             throw error;
@@ -118,12 +132,10 @@ function getChatResponse(question, selectedModel, promptMode, useRAG, useMCP) {
 // contract while reproducing the previous observable behavior exactly:
 // - same JSON event handling (error/content/status/used_urls/used_sources/
 //   done/memory_stats) and the same callback surface;
-// - same reconnect semantics: if the connection drops (or the stream ends
-//   without a `done` event) the request is retried up to 3 times, and — as
-//   with EventSource auto-reconnect before — each retry RE-ISSUES the
-//   request server-side (pre-existing semantics);
-// - a successful `event: connected` frame resets the retry counter, as the
-//   old 'connected' listener did;
+// - no automatic reconnect: every re-sent POST can re-run (and re-bill) the
+//   question against the daily agent budget, and the client cannot tell
+//   whether a failed request already reached the server. A failure is
+//   reported to the user instead; a drop mid-answer keeps the partial text;
 // - an HTTP error status is fatal without retry, matching EventSource's
 //   readyState CLOSED behavior on non-200 responses;
 // - the returned cleanup function cancels the stream (AbortController now,
@@ -158,12 +170,9 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
     const requestBody = JSON.stringify(buildChatRequestBody(question, selectedModel, promptMode));
 
     let fullResponse = '';
-    let connectionAttempts = 0;
-    const maxReconnectAttempts = 3;
-    const reconnectDelayMs = 3000; // EventSource's default retry interval
     let usedUrls = [];  // Store source URLs for research mode
     let usedSources = [];  // Store detailed source metadata
-    let finished = false;      // done / fatal error / retries exhausted
+    let finished = false;      // done / fatal error / connection failure
     let clientClosed = false;  // user-initiated cancel via the cleanup fn
     let abortController = null;
 
@@ -186,7 +195,6 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
         // Handle connection event
         if (event.type === 'connected') {
             console.log(`SSE connection established for ${promptMode ? 'research' : 'thinking'} mode`);
-            connectionAttempts = 0; // Reset on successful connection
             return;
         }
 
@@ -199,7 +207,14 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
 
             if (data.error) {
                 if (typeof onError === 'function') {
-                    onError(new Error(data.error));
+                    const err = new Error(data.error);
+                    if (fullResponse.trim()) {
+                        // Mid-answer server error: keep the partial text and
+                        // add a fixed notice (server text is never rendered).
+                        err.streamLost = true;
+                        err.userMessage = STREAM_ERROR_MESSAGE;
+                    }
+                    onError(err);
                 }
                 closeStream();
                 return;
@@ -265,30 +280,31 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
         }
     }
 
-    // Retry logic — mirrors the old onerror readyState===CONNECTING branch.
-    // NOTE: like EventSource auto-reconnect, a retry re-sends the POST, which
-    // re-issues the question server-side (pre-existing semantics).
-    function scheduleReconnect() {
-        connectionAttempts++;
-        console.log(`SSE reconnecting... Attempt ${connectionAttempts}`);
-
-        if (connectionAttempts > maxReconnectAttempts) {
-            console.error('SSE max reconnection attempts reached');
-            finished = true;
-            if (typeof onError === 'function') {
-                onError(new Error('Connection failed after multiple attempts'));
-            }
-            return;
+    // The request failed before any response arrived (network error).
+    function failBeforeAccept() {
+        finished = true;
+        console.error('SSE request failed before the server responded');
+        if (typeof onError === 'function') {
+            const err = new Error(CONNECT_FAILED_MESSAGE);
+            err.userMessage = CONNECT_FAILED_MESSAGE;
+            onError(err);
         }
+    }
 
-        setTimeout(() => {
-            if (!finished && !clientClosed) {
-                connect();
-            }
-        }, reconnectDelayMs);
+    // The server accepted the run (200) but the stream dropped before `done`.
+    function failAfterAccept() {
+        finished = true;
+        console.error('SSE stream lost after the server accepted the request');
+        if (typeof onError === 'function') {
+            const err = new Error(STREAM_LOST_MESSAGE);
+            err.userMessage = STREAM_LOST_MESSAGE;
+            err.streamLost = true; // UI keeps the partial answer
+            onError(err);
+        }
     }
 
     function connect() {
+        let accepted = false;
         abortController = new AbortController();
         const parser = createSSEParser(handleServerEvent);
         const decoder = new TextDecoder('utf-8');
@@ -302,14 +318,19 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
             body: requestBody,
             signal: abortController.signal,
         })
-            .then(response => {
+            .then(async response => {
                 if (!response.ok) {
                     // EventSource treated a non-200 as fatal (readyState
-                    // CLOSED) — no retry.
-                    const err = new Error('Connection closed unexpectedly');
+                    // CLOSED) — no retry. A budget/busy rejection gets
+                    // readable text instead of the generic message.
+                    const body = await response.json().catch(() => null);
+                    const userMessage = slotRejectionMessage(response.status, body);
+                    const err = new Error(userMessage || 'Connection closed unexpectedly');
                     err.isFatalSSE = true;
+                    if (userMessage) err.userMessage = userMessage;
                     throw err;
                 }
+                accepted = true;
                 console.log('SSE stream connected successfully');
 
                 const reader = response.body.getReader();
@@ -332,9 +353,9 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
                 if (finished || clientClosed) {
                     return;
                 }
-                // Stream ended without a `done` event: EventSource would
-                // auto-reconnect here, so we do too.
-                scheduleReconnect();
+                // Stream ended without a `done` event. The run already
+                // counted, so report it rather than re-running it.
+                failAfterAccept();
             })
             .catch(error => {
                 if (clientClosed || finished || error.name === 'AbortError') {
@@ -344,12 +365,18 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
                     finished = true;
                     console.error('SSE connection closed');
                     if (typeof onError === 'function') {
-                        onError(new Error('Connection closed unexpectedly'));
+                        const fatal = new Error(error.userMessage || 'Connection closed unexpectedly');
+                        if (error.userMessage) fatal.userMessage = error.userMessage;
+                        onError(fatal);
                     }
                     return;
                 }
-                // Network-level failure: EventSource would retry.
-                scheduleReconnect();
+                // Network-level failure. No retry (see header comment).
+                if (accepted) {
+                    failAfterAccept();
+                } else {
+                    failBeforeAccept();
+                }
             });
     }
 

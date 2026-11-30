@@ -52,7 +52,10 @@ from datascraper.session_key import derive_conversation_key
 from datascraper import ssrf_guard
 
 from api.auth import require_bearer_auth
-from api.agent_budget import agent_run_slot, BudgetExceeded, ConcurrencyExceeded
+from api.agent_budget import (
+    agent_run_slot, AgentsDisabled, BudgetExceeded, ConcurrencyExceeded,
+    seconds_until_utc_reset,
+)
 from api.identity import get_request_identity
 from api.request_params import MalformedJSONBody, merged_params
 
@@ -115,9 +118,10 @@ def _get_session_id(request: HttpRequest) -> str:
 
 
 def _busy_response() -> JsonResponse:
-    """503 for an agent concurrency/daily-budget rejection (HARD limit).
+    """503 for an agent concurrency rejection (HARD limit).
 
-    Root-C.3: agent_run_slot raised ConcurrencyExceeded or BudgetExceeded.
+    Root-C.3: agent_run_slot raised ConcurrencyExceeded (daily caps go to
+    _daily_budget_response instead).
     Returns a 503 + Retry-After so clients back off instead of hammering the
     LLM. Always RETURN this (never raise) so the slot rejection is not masked
     by a view's generic 500 handler.
@@ -125,6 +129,45 @@ def _busy_response() -> JsonResponse:
     resp = JsonResponse({'error': 'busy'}, status=503)
     resp['Retry-After'] = '30'
     return resp
+
+
+def _daily_budget_response(retry_after=None, scope=None) -> JsonResponse:
+    """429 for a daily-cap rejection: it lasts until 00:00 UTC, not 30s, so
+    Retry-After points at the reset and well-behaved clients stop retrying.
+    The global ceiling gets its own code so a user isn't told it's their quota."""
+    if scope == 'global':
+        body = {'error': 'daily_capacity',
+                'message': 'FinSearch has reached its daily capacity; resets at 00:00 UTC.'}
+    else:
+        body = {'error': 'daily_budget',
+                'message': 'Daily agent run limit reached; resets at 00:00 UTC.'}
+    resp = JsonResponse(body, status=429)
+    resp['Retry-After'] = str(retry_after or seconds_until_utc_reset())
+    # OpenAI SDKs ignore Retry-After > 60s but honor this: don't burn retries.
+    resp['x-should-retry'] = 'false'
+    return resp
+
+
+def _disabled_response() -> JsonResponse:
+    """503 for a kill-switched (or misconfigured) agent budget. No
+    Retry-After: unlike a daily cap it does not reset on its own."""
+    resp = JsonResponse(
+        {'error': 'agents_disabled',
+         'message': 'Agent runs are temporarily disabled.'},
+        status=503,
+    )
+    resp['x-should-retry'] = 'false'
+    return resp
+
+
+def _slot_rejected_response(exc: Exception) -> JsonResponse:
+    """Map an agent_run_slot rejection to its response (always RETURN it)."""
+    if isinstance(exc, AgentsDisabled):
+        return _disabled_response()
+    if isinstance(exc, BudgetExceeded):
+        return _daily_budget_response(getattr(exc, 'retry_after', None),
+                                      getattr(exc, 'scope', None))
+    return _busy_response()
 
 
 def _rate_limit_period_seconds() -> int:
@@ -292,23 +335,22 @@ def chat_response(request: HttpRequest) -> JsonResponse:
         integration = get_context_integration()
         context_mgr = get_context_manager()
 
-        context_mgr.update_metadata(
-            session_id=session_id,
-            mode=ContextMode.THINKING,
-            current_url=current_url,
-            user_timezone=params.get('user_timezone'),
-            user_time=params.get('user_time')
-        )
-
-        context_mgr.add_user_message(session_id, question)
-
-        messages = context_mgr.get_formatted_messages_for_api(session_id)
-
         models = [m.strip() for m in selected_models.split(',') if m.strip()]
         responses = {}
 
         try:
             with agent_run_slot(get_request_identity(request)):
+                # Touch session state only once a slot is granted: a rejected
+                # request must not switch mode/URL or leave an orphan user turn.
+                context_mgr.update_metadata(
+                    session_id=session_id,
+                    mode=ContextMode.THINKING,
+                    current_url=current_url,
+                    user_timezone=params.get('user_timezone'),
+                    user_time=params.get('user_time')
+                )
+                context_mgr.add_user_message(session_id, question)
+                messages = context_mgr.get_formatted_messages_for_api(session_id)
                 for model in models:
                     try:
                         start_time = time.time()
@@ -336,8 +378,8 @@ def chat_response(request: HttpRequest) -> JsonResponse:
 
                     except Exception as e:
                         responses[model] = f"Error: {_safe_error_message(e, f'model {model}')}"
-        except (ConcurrencyExceeded, BudgetExceeded):
-            return _busy_response()
+        except (ConcurrencyExceeded, BudgetExceeded) as exc:
+            return _slot_rejected_response(exc)
 
         stats = context_mgr.get_session_stats(session_id)
 
@@ -399,24 +441,23 @@ def adv_response(request: HttpRequest) -> JsonResponse:
         integration = get_context_integration()
         context_mgr = get_context_manager()
 
-        context_mgr.update_metadata(
-            session_id=session_id,
-            mode=ContextMode.RESEARCH,
-            current_url=current_url,
-            user_timezone=params.get('user_timezone'),
-            user_time=params.get('user_time')
-        )
-
-        context_mgr.add_user_message(session_id, question)
-
-        messages = context_mgr.get_formatted_messages_for_api(session_id)
-
         models = [m.strip() for m in selected_models.split(',') if m.strip()]
         responses = {}
         all_sources = []
 
         try:
             with agent_run_slot(get_request_identity(request)):
+                # Touch session state only once a slot is granted: a rejected
+                # request must not switch mode/URL or leave an orphan user turn.
+                context_mgr.update_metadata(
+                    session_id=session_id,
+                    mode=ContextMode.RESEARCH,
+                    current_url=current_url,
+                    user_timezone=params.get('user_timezone'),
+                    user_time=params.get('user_time')
+                )
+                context_mgr.add_user_message(session_id, question)
+                messages = context_mgr.get_formatted_messages_for_api(session_id)
                 for model in models:
                     try:
                         start_time = time.time()
@@ -459,8 +500,8 @@ def adv_response(request: HttpRequest) -> JsonResponse:
 
                     except Exception as e:
                         responses[model] = f"Error: {_safe_error_message(e, f'model {model}')}"
-        except (ConcurrencyExceeded, BudgetExceeded):
-            return _busy_response()
+        except (ConcurrencyExceeded, BudgetExceeded) as exc:
+            return _slot_rejected_response(exc)
 
         try:
             xbrl_sources = build_xbrl_sources(session_id, request.build_absolute_uri)
@@ -523,8 +564,8 @@ def chat_response_stream(request: HttpRequest) -> StreamingHttpResponse:
         slot_cm = agent_run_slot(get_request_identity(request))
         try:
             slot_cm.__enter__()
-        except (ConcurrencyExceeded, BudgetExceeded):
-            return _busy_response()
+        except (ConcurrencyExceeded, BudgetExceeded) as exc:
+            return _slot_rejected_response(exc)
 
         session_id = _get_session_id(request)
 
@@ -718,8 +759,8 @@ def adv_response_stream(request: HttpRequest) -> StreamingHttpResponse:
         slot_cm = agent_run_slot(get_request_identity(request))
         try:
             slot_cm.__enter__()
-        except (ConcurrencyExceeded, BudgetExceeded):
-            return _busy_response()
+        except (ConcurrencyExceeded, BudgetExceeded) as exc:
+            return _slot_rejected_response(exc)
 
         session_id = _get_session_id(request)
 

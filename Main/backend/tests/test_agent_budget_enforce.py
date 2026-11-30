@@ -8,6 +8,7 @@ formerly the 5th view, was deleted in Tier 3 phase 1 — zero consumers.)
 SimpleTestCase, no DB (signed_cookies session). From Main/backend:
     uv run python manage.py test tests.test_agent_budget_enforce -v 2
 """
+import json
 import os
 from importlib import import_module
 from unittest.mock import patch, MagicMock
@@ -28,6 +29,7 @@ from django.test import RequestFactory, SimpleTestCase  # noqa: E402
 from api import views  # noqa: E402
 from api import agent_budget  # noqa: E402
 from api.agent_budget import (  # noqa: E402
+    AgentsDisabled,
     agent_run_slot,
     BudgetExceeded,
     ConcurrencyExceeded,
@@ -56,6 +58,12 @@ async def _one_chunk_gen():
 async def _midstream_raise_gen():
     yield "Hi"
     raise RuntimeError("midstream boom")
+
+
+def _assert_daily_budget(tc, resp):
+    tc.assertEqual(resp.status_code, 429)
+    tc.assertEqual(resp['Retry-After'], '4321')
+    tc.assertEqual(json.loads(resp.content)['error'], 'daily_budget')
 
 
 class TestNonStreamSlotReject(SimpleTestCase):
@@ -94,14 +102,60 @@ class TestNonStreamSlotReject(SimpleTestCase):
             resp = views.adv_response(req)
         self._assert_busy(resp)
 
-    def test_chat_response_503_on_budget_exceeded(self):
-        # BudgetExceeded variant: daily cap, same 503 contract.
+    def test_chat_response_429_on_budget_exceeded(self):
+        # Daily cap is NOT transient: 429 with Retry-After at the UTC reset,
+        # so clients stop retrying every 30s.
         req = self._req('/get_chat_response/')
         with patch('api.views.agent_run_slot', _rejecting_slot(BudgetExceeded())), \
              patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'), \
+             patch('api.views.seconds_until_utc_reset', return_value=4321):
+            resp = views.chat_response(req)
+        _assert_daily_budget(self, resp)
+
+    def test_adv_response_429_on_budget_exceeded(self):
+        req = self._req('/get_adv_response/')
+        with patch('api.views.agent_run_slot', _rejecting_slot(BudgetExceeded())), \
+             patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'), \
+             patch('api.views.seconds_until_utc_reset', return_value=4321):
+            resp = views.adv_response(req)
+        _assert_daily_budget(self, resp)
+
+    def test_global_ceiling_gets_capacity_code_not_user_quota(self):
+        req = self._req('/get_chat_response/')
+        with patch('api.views.agent_run_slot',
+                   _rejecting_slot(BudgetExceeded(retry_after=5, scope='global'))), \
+             patch('api.views.get_context_manager'), \
              patch('api.views.get_context_integration'):
             resp = views.chat_response(req)
-        self._assert_busy(resp)
+        self.assertEqual(resp.status_code, 429)
+        self.assertEqual(json.loads(resp.content)['error'], 'daily_capacity')
+
+    def test_chat_response_503_disabled_without_retry_after(self):
+        # Kill switch: a distinct 503 with no midnight Retry-After.
+        req = self._req('/get_chat_response/')
+        with patch('api.views.agent_run_slot', _rejecting_slot(AgentsDisabled())), \
+             patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'):
+            resp = views.chat_response(req)
+        self.assertEqual(resp.status_code, 503)
+        self.assertFalse(resp.has_header('Retry-After'))
+        self.assertEqual(resp['x-should-retry'], 'false')
+        self.assertEqual(json.loads(resp.content)['error'], 'agents_disabled')
+
+    def test_budget_exceeded_retry_after_wins_over_fresh_clock(self):
+        # The slot's own retry_after (same clock as the counter key) is used,
+        # not a second clock read that could land past midnight.
+        req = self._req('/get_chat_response/')
+        with patch('api.views.agent_run_slot',
+                   _rejecting_slot(BudgetExceeded(retry_after=17))), \
+             patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'), \
+             patch('api.views.seconds_until_utc_reset', return_value=86399):
+            resp = views.chat_response(req)
+        self.assertEqual(resp.status_code, 429)
+        self.assertEqual(resp['Retry-After'], '17')
 
 
 class TestStreamSlotReject(SimpleTestCase):
@@ -138,6 +192,24 @@ class TestStreamSlotReject(SimpleTestCase):
              patch('api.views.get_context_integration'):
             resp = views.adv_response_stream(req)
         self._assert_busy(resp)
+
+    def test_chat_response_stream_429_on_budget_exceeded(self):
+        req = self._req('/get_chat_response_stream/')
+        with patch('api.views.agent_run_slot', _rejecting_slot(BudgetExceeded())), \
+             patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'), \
+             patch('api.views.seconds_until_utc_reset', return_value=4321):
+            resp = views.chat_response_stream(req)
+        _assert_daily_budget(self, resp)
+
+    def test_adv_response_stream_429_on_budget_exceeded(self):
+        req = self._req('/get_adv_response_stream/')
+        with patch('api.views.agent_run_slot', _rejecting_slot(BudgetExceeded())), \
+             patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'), \
+             patch('api.views.seconds_until_utc_reset', return_value=4321):
+            resp = views.adv_response_stream(req)
+        _assert_daily_budget(self, resp)
 
 
 class TestStreamSlotRelease(SimpleTestCase):

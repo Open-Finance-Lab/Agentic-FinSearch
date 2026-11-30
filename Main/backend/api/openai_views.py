@@ -21,7 +21,10 @@ from django_ratelimit import ALL
 from django_ratelimit.decorators import ratelimit
 
 from api.auth import authenticate_request as _authenticate_request
-from api.agent_budget import agent_run_slot, BudgetExceeded, ConcurrencyExceeded
+from api.agent_budget import (
+    agent_run_slot, AgentsDisabled, BudgetExceeded, ConcurrencyExceeded,
+    seconds_until_utc_reset,
+)
 from api.identity import get_request_identity
 from datascraper import datascraper as ds
 from datascraper.url_tools import _scrape_url_impl as scrape_url
@@ -53,7 +56,7 @@ def _safe_error_message(exception: Exception, context: str = "") -> str:
 
 
 def _busy_response() -> JsonResponse:
-    """OpenAI-style 503 for an agent concurrency/daily-budget rejection.
+    """OpenAI-style 503 for an agent concurrency rejection.
 
     P0 Root-C.3: /v1 drives a full agent run and must honor the SAME global
     concurrency + daily caps the other agent views enforce via agent_run_slot.
@@ -68,6 +71,51 @@ def _busy_response() -> JsonResponse:
     )
     resp['Retry-After'] = '30'
     return resp
+
+
+def _daily_budget_response(retry_after=None, scope=None) -> JsonResponse:
+    """OpenAI-style 429 for a daily-cap rejection. It lasts until 00:00 UTC,
+    so Retry-After points at the reset. Stock OpenAI SDKs ignore Retry-After
+    over 60s and still retry twice; accepted, since rejected attempts only
+    bump the caller's own identity counter. The global ceiling gets its own
+    code so a caller isn't told it's their quota."""
+    if scope == 'global':
+        message, code = ('FinSearch has reached its daily capacity; resets at 00:00 UTC.',
+                         'daily_capacity_exceeded')
+    else:
+        message, code = ('Daily agent run limit reached; resets at 00:00 UTC.',
+                         'daily_budget_exceeded')
+    resp = JsonResponse(
+        {'error': {'message': message, 'type': 'requests', 'code': code}},
+        status=429,
+    )
+    resp['Retry-After'] = str(retry_after or seconds_until_utc_reset())
+    # OpenAI SDKs ignore Retry-After > 60s but honor this: don't burn retries.
+    resp['x-should-retry'] = 'false'
+    return resp
+
+
+def _disabled_response() -> JsonResponse:
+    """OpenAI-style 503 for a kill-switched (or misconfigured) agent budget.
+    No Retry-After: unlike a daily cap it does not reset on its own."""
+    resp = JsonResponse(
+        {'error': {'message': 'Agent runs are temporarily disabled.',
+                   'type': 'server_error',
+                   'code': 'agents_disabled'}},
+        status=503,
+    )
+    resp['x-should-retry'] = 'false'
+    return resp
+
+
+def _slot_rejected_response(exc: Exception) -> JsonResponse:
+    """Map an agent_run_slot rejection to its response (always RETURN it)."""
+    if isinstance(exc, AgentsDisabled):
+        return _disabled_response()
+    if isinstance(exc, BudgetExceeded):
+        return _daily_budget_response(getattr(exc, 'retry_after', None),
+                                      getattr(exc, 'scope', None))
+    return _busy_response()
 
 
 def _get_api_session_id(request: HttpRequest, user_id: Optional[str] = None) -> str:
@@ -314,7 +362,8 @@ def _handle_sync(context_mgr, integration, session_id, question, messages, model
         # agent slot exactly like the 5 main agent views. Without it, /v1
         # callers escape the concurrency (3) + daily caps entirely. The slot is
         # entered synchronously around the actual agent execution and released
-        # on exit; a rejection returns an OpenAI-style 503 (never a 500).
+        # on exit; a rejection returns an OpenAI-style 503 (concurrency) or
+        # 429 (daily cap), never a 500.
         identity = get_request_identity(request) if request is not None else "ip:unknown"
         try:
             with agent_run_slot(identity):
@@ -340,8 +389,8 @@ def _handle_sync(context_mgr, integration, session_id, question, messages, model
                         user_timezone=meta.user_timezone,
                         user_time=meta.user_time
                     )
-        except (ConcurrencyExceeded, BudgetExceeded):
-            return _busy_response()
+        except (ConcurrencyExceeded, BudgetExceeded) as exc:
+            return _slot_rejected_response(exc)
 
         # Record response in context
         response_time_ms = int((time.time() - start_time) * 1000)
