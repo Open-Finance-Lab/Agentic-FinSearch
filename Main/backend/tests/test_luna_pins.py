@@ -81,3 +81,45 @@ def test_planner_does_not_retry_unrelated_errors(monkeypatch):
     with pytest.raises(RuntimeError):
         asyncio.run(research_engine._call_planner([{"role": "user", "content": "hi"}]))
     assert Boom.calls == 1
+
+
+def test_site_skills_only_name_real_tools():
+    # Luna follows prompts literally: a site skill that names a tool that is not registered
+    # (e.g. the fictional search_filings) makes it call a tool that does not exist
+    import re
+    from pathlib import Path
+
+    from planner.skills._catalog import READ_ONLY_DATA_TOOLS
+
+    sites = sorted((Path(__file__).resolve().parent.parent / "prompts" / "sites").glob("*.md"))
+    assert sites
+    pattern = re.compile(r"\b(?:get|search|analyze|lookup|validate|query)_[a-z0-9_]+\b")
+    bad = [f"{p.name}: {tok}"
+           for p in sites
+           for tok in sorted(set(pattern.findall(p.read_text(encoding="utf-8"))))
+           if tok not in READ_ONLY_DATA_TOOLS]
+    assert bad == []
+
+
+def _msg_item(*parts):
+    from types import SimpleNamespace as NS
+    return NS(type="message", content=[NS(type=t, text=x) for t, x in parts])
+
+
+def test_fallback_text_skips_reasoning_item():
+    from types import SimpleNamespace as NS
+    from datascraper.openai_search import _extract_response_text
+
+    resp = NS(output_text="", output=[
+        NS(type="reasoning", content=None),
+        _msg_item(("output_text", "hello "), ("refusal", None), ("output_text", "world")),
+    ])
+    assert _extract_response_text(resp) == "hello world"
+
+
+def test_fallback_text_reasoning_only_is_empty():
+    from types import SimpleNamespace as NS
+    from datascraper.openai_search import _extract_response_text
+
+    resp = NS(output_text="", output=[NS(type="reasoning", content=None)])
+    assert _extract_response_text(resp) == ""
