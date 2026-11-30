@@ -29,6 +29,7 @@ from django.test import RequestFactory, SimpleTestCase  # noqa: E402
 from api import views  # noqa: E402
 from api import agent_budget  # noqa: E402
 from api.agent_budget import (  # noqa: E402
+    AgentsDisabled,
     agent_run_slot,
     BudgetExceeded,
     ConcurrencyExceeded,
@@ -120,6 +121,17 @@ class TestNonStreamSlotReject(SimpleTestCase):
              patch('api.views.seconds_until_utc_reset', return_value=4321):
             resp = views.adv_response(req)
         _assert_daily_budget(self, resp)
+
+    def test_chat_response_503_disabled_without_retry_after(self):
+        # Kill switch: a distinct 503 with no midnight Retry-After.
+        req = self._req('/get_chat_response/')
+        with patch('api.views.agent_run_slot', _rejecting_slot(AgentsDisabled())), \
+             patch('api.views.get_context_manager'), \
+             patch('api.views.get_context_integration'):
+            resp = views.chat_response(req)
+        self.assertEqual(resp.status_code, 503)
+        self.assertFalse(resp.has_header('Retry-After'))
+        self.assertEqual(json.loads(resp.content)['error'], 'agents_disabled')
 
     def test_budget_exceeded_retry_after_wins_over_fresh_clock(self):
         # The slot's own retry_after (same clock as the counter key) is used,

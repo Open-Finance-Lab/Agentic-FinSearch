@@ -367,13 +367,27 @@ class AgentBudgetDefaultsTests(SimpleTestCase):
         fixed = datetime(2026, 11, 29, 23, 59, 30, tzinfo=timezone.utc)
         cache.clear()
         with mock.patch.object(agent_budget, "datetime") as m_dt, \
-                mock.patch.object(agent_budget, "AGENT_GLOBAL_DAILY_CEILING", 0):
+                mock.patch.object(agent_budget, "AGENT_GLOBAL_DAILY_CEILING", 1):
             m_dt.now.return_value = fixed
+            with agent_budget.agent_run_slot("ip:9.9.9.9"):
+                pass
             with self.assertRaises(agent_budget.BudgetExceeded) as ctx:
                 with agent_budget.agent_run_slot("ip:9.9.9.9"):
                     pass
         cache.clear()
         self.assertEqual(ctx.exception.retry_after, 30)
+
+    def test_any_zero_knob_disables_without_touching_counters(self):
+        for name in ("AGENT_MAX_CONCURRENCY", "AGENT_DAILY_RUN_BUDGET",
+                     "AGENT_GLOBAL_DAILY_CEILING"):
+            cache.clear()
+            with self.subTest(name=name), mock.patch.object(agent_budget, name, 0):
+                with self.assertRaises(agent_budget.AgentsDisabled):
+                    with agent_budget.agent_run_slot("ip:9.9.9.9"):
+                        pass
+                self.assertIsNone(cache.get(agent_budget._INFLIGHT_KEY))
+                self.assertIsNone(cache.get(f"agent:runs:{agent_budget._utc_date()}"))
+        cache.clear()
 
     def test_seconds_until_utc_reset_rounds_up(self):
         from datetime import datetime, timezone

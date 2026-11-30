@@ -10,8 +10,18 @@ describe('slotRejectionMessage', () => {
         expect(slotRejectionMessage(503, { error: 'busy' })).toContain('busy');
     });
 
+    test('kill switch says disabled, not a reset time', () => {
+        const msg = slotRejectionMessage(503, { error: 'agents_disabled' });
+        expect(msg).toContain('disabled');
+        expect(msg).not.toContain('UTC');
+    });
+
+    test('API rate limiter 429', () => {
+        expect(slotRejectionMessage(429, { error: 'rate_limited' })).toContain('Too many requests');
+    });
+
     test('other failures fall through to the generic message', () => {
-        expect(slotRejectionMessage(429, { error: 'rate_limited' })).toBeNull();
+        expect(slotRejectionMessage(429, { error: 'other' })).toBeNull();
         expect(slotRejectionMessage(500, null)).toBeNull();
         expect(slotRejectionMessage(503, { error: { message: 'x' } })).toBeNull();
     });

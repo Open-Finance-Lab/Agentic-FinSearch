@@ -49,6 +49,14 @@ class ConcurrencyExceeded(Exception):
     """Too many agent runs are in flight at once."""
 
 
+class AgentsDisabled(BudgetExceeded):
+    """Agent runs are switched off: a knob is 0 (kill switch) or malformed.
+
+    Subclasses BudgetExceeded so every existing ``except`` still catches it,
+    but views map it to its own response: unlike a daily cap it does not
+    reset at midnight, so it must not say so."""
+
+
 # Prod sets no AGENT_* env (verified 2026-11-29), so these defaults ARE the
 # production limits. The global ceiling is the real spend cap: the coarse-gate
 # bearer key ships in the public extension bundle, and a rotating proxy pool
@@ -91,13 +99,11 @@ def _env_int(name: str, default: int):
 def _resolve_limits():
     """(concurrency, per-identity daily, global daily) from env.
 
-    AGENT_GLOBAL_DAILY_CEILING=0 is the kill switch: every run gets the
-    daily-cap 429. A malformed value in ANY knob fails closed through that
-    same switch (global ceiling -> 0, other knobs keep their defaults): for a
-    spend cap a typo must stop runs visibly, never silently keep billing at
-    the default, and never masquerade as a transient "busy, retry" 503 the
-    way concurrency=0 would. (Raising at import would instead take down every
-    worker, including non-agent endpoints.)"""
+    Any knob set to 0 is a kill switch (see ``agents_disabled``). A malformed
+    value in ANY knob fails closed through the same switch (global ceiling ->
+    0, other knobs keep their defaults): for a spend cap a typo must stop runs
+    visibly, never silently keep billing at the default. (Raising at import
+    would instead take down every worker, including non-agent endpoints.)"""
     concurrency = _env_int("AGENT_MAX_CONCURRENCY", DEFAULT_MAX_CONCURRENCY)
     per_identity = _env_int("AGENT_DAILY_RUN_BUDGET", DEFAULT_DAILY_RUN_BUDGET)
     global_daily = _env_int("AGENT_GLOBAL_DAILY_CEILING", DEFAULT_GLOBAL_DAILY_CEILING)
@@ -123,6 +129,11 @@ _INFLIGHT_KEY = "agent:inflight"
 # within this window rather than wedging the slot for ~26h.
 _INFLIGHT_TTL = 1800  # seconds (30 min)
 _DAILY_TTL = 60 * 60 * 26  # ~26h, so a UTC-day counter outlives its day
+
+
+def agents_disabled() -> bool:
+    """True when any limit is 0: the kill switch, or a malformed knob."""
+    return 0 in (AGENT_MAX_CONCURRENCY, AGENT_DAILY_RUN_BUDGET, AGENT_GLOBAL_DAILY_CEILING)
 
 
 def _utc_date(now=None) -> str:
@@ -204,6 +215,11 @@ def agent_run_slot(identity: str):
     the daily counters are NOT decremented on normal completion (they count
     runs/day, not in-flight work).
     """
+    # (0) kill switch — before any counter is touched, so a disabled server
+    # reports "disabled" rather than a transient busy or a midnight reset.
+    if agents_disabled():
+        raise AgentsDisabled("agent runs are disabled by configuration")
+
     now = datetime.now(timezone.utc)
     date = _utc_date(now)
     global_key = f"agent:runs:{date}"

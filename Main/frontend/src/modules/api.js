@@ -110,17 +110,13 @@ function getChatResponse(question, selectedModel, promptMode, useRAG, useMCP) {
     })
         .then(async response => {
             if (response.ok) return response.json();
-            // A budget/busy rejection carries readable text for the UI; any
-            // other error body passes through as before.
+            // Never hand an error body to the success path (it has no
+            // `resp`). Known rejections carry readable text for the UI.
             const body = await response.json().catch(() => null);
             const userMessage = slotRejectionMessage(response.status, body);
-            if (userMessage) {
-                const err = new Error(userMessage);
-                err.userMessage = userMessage;
-                throw err;
-            }
-            if (body === null) throw new Error(`HTTP ${response.status}`);
-            return body;
+            const err = new Error(userMessage || `HTTP ${response.status}`);
+            if (userMessage) err.userMessage = userMessage;
+            throw err;
         })
         .catch(error => {
             console.error('There was a problem with your fetch operation:', error);
@@ -311,6 +307,7 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
         if (typeof onError === 'function') {
             const err = new Error(STREAM_LOST_MESSAGE);
             err.userMessage = STREAM_LOST_MESSAGE;
+            err.streamLost = true; // UI keeps the partial answer
             onError(err);
         }
     }
@@ -384,7 +381,9 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
                     return;
                 }
                 // Network-level failure: retry only if the server never
-                // accepted the request (nothing was run or counted yet).
+                // accepted the request. Usually nothing ran yet, though a drop
+                // after the server took the slot but before headers arrived
+                // can still count one extra run (no request-id dedupe).
                 if (accepted) {
                     failAfterAccept();
                 } else {

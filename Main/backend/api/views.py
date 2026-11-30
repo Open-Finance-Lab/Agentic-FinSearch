@@ -53,7 +53,8 @@ from datascraper import ssrf_guard
 
 from api.auth import require_bearer_auth
 from api.agent_budget import (
-    agent_run_slot, BudgetExceeded, ConcurrencyExceeded, seconds_until_utc_reset,
+    agent_run_slot, AgentsDisabled, BudgetExceeded, ConcurrencyExceeded,
+    seconds_until_utc_reset,
 )
 from api.identity import get_request_identity
 from api.request_params import MalformedJSONBody, merged_params
@@ -142,8 +143,20 @@ def _daily_budget_response(retry_after=None) -> JsonResponse:
     return resp
 
 
+def _disabled_response() -> JsonResponse:
+    """503 for a kill-switched (or misconfigured) agent budget. No
+    Retry-After: unlike a daily cap it does not reset on its own."""
+    return JsonResponse(
+        {'error': 'agents_disabled',
+         'message': 'Agent runs are temporarily disabled.'},
+        status=503,
+    )
+
+
 def _slot_rejected_response(exc: Exception) -> JsonResponse:
     """Map an agent_run_slot rejection to its response (always RETURN it)."""
+    if isinstance(exc, AgentsDisabled):
+        return _disabled_response()
     if isinstance(exc, BudgetExceeded):
         return _daily_budget_response(getattr(exc, 'retry_after', None))
     return _busy_response()

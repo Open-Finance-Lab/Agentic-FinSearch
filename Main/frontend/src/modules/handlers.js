@@ -628,11 +628,17 @@ async function handleChatResponse(question, promptMode = false, useStreaming = t
         onError: (error) => {
           console.error('Streaming error:', error);
           responseElement.style.display = 'block';
-          if (error && error.userMessage) {
+          if (error && error.streamLost && responseElement.textContent.trim()) {
+            // Keep the partial answer; add the notice after it (fixed text).
+            const note = document.createElement('p');
+            note.textContent = error.userMessage;
+            responseElement.appendChild(note);
+            loadingCard.fail('Connection lost');
+          } else if (error && error.userMessage) {
             // Fixed client-side text (slotRejection.js); append as text, not HTML.
             responseElement.innerHTML = '<strong>FinSearch:</strong> ';
             responseElement.append(error.userMessage);
-            loadingCard.fail('Unavailable');
+            loadingCard.fail(error.streamLost ? 'Connection lost' : 'Unavailable');
           } else {
             responseElement.innerHTML = `<strong>FinSearch:</strong> Failed to load response (streaming error).`;
             loadingCard.fail('Streaming error');
