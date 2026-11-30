@@ -4,6 +4,8 @@ import { buildBackendUrl, authFetch } from './backendConfig.js';
 import { createSSEParser } from './sse.js';
 import { slotRejectionMessage } from './slotRejection.js';
 
+const STREAM_LOST_MESSAGE = 'The connection dropped before the answer finished. Please ask again.';
+
 // Session ID management
 let currentSessionId = sessionStorage.getItem('fingpt_session_id');
 
@@ -106,7 +108,20 @@ function getChatResponse(question, selectedModel, promptMode, useRAG, useMCP) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildChatRequestBody(question, selectedModel, promptMode)),
     })
-        .then(response => response.json())
+        .then(async response => {
+            if (response.ok) return response.json();
+            // A budget/busy rejection carries readable text for the UI; any
+            // other error body passes through as before.
+            const body = await response.json().catch(() => null);
+            const userMessage = slotRejectionMessage(response.status, body);
+            if (userMessage) {
+                const err = new Error(userMessage);
+                err.userMessage = userMessage;
+                throw err;
+            }
+            if (body === null) throw new Error(`HTTP ${response.status}`);
+            return body;
+        })
         .catch(error => {
             console.error('There was a problem with your fetch operation:', error);
             throw error;
@@ -119,10 +134,10 @@ function getChatResponse(question, selectedModel, promptMode, useRAG, useMCP) {
 // contract while reproducing the previous observable behavior exactly:
 // - same JSON event handling (error/content/status/used_urls/used_sources/
 //   done/memory_stats) and the same callback surface;
-// - same reconnect semantics: if the connection drops (or the stream ends
-//   without a `done` event) the request is retried up to 3 times, and — as
-//   with EventSource auto-reconnect before — each retry RE-ISSUES the
-//   request server-side (pre-existing semantics);
+// - reconnect: a connection that fails BEFORE the server accepts the
+//   request is retried up to 3 times. Once the server has answered 200 the
+//   run is counted against the daily agent budget, so a drop after that is
+//   reported to the user instead of silently re-running the question;
 // - a successful `event: connected` frame resets the retry counter, as the
 //   old 'connected' listener did;
 // - an HTTP error status is fatal without retry, matching EventSource's
@@ -267,8 +282,8 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
     }
 
     // Retry logic — mirrors the old onerror readyState===CONNECTING branch.
-    // NOTE: like EventSource auto-reconnect, a retry re-sends the POST, which
-    // re-issues the question server-side (pre-existing semantics).
+    // Only used before the server accepted the request: a retry re-sends the
+    // POST, which would re-run (and re-bill) the question server-side.
     function scheduleReconnect() {
         connectionAttempts++;
         console.log(`SSE reconnecting... Attempt ${connectionAttempts}`);
@@ -289,7 +304,19 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
         }, reconnectDelayMs);
     }
 
+    // The server accepted the run (200) but the stream dropped before `done`.
+    function failAfterAccept() {
+        finished = true;
+        console.error('SSE stream lost after the server accepted the request');
+        if (typeof onError === 'function') {
+            const err = new Error(STREAM_LOST_MESSAGE);
+            err.userMessage = STREAM_LOST_MESSAGE;
+            onError(err);
+        }
+    }
+
     function connect() {
+        let accepted = false;
         abortController = new AbortController();
         const parser = createSSEParser(handleServerEvent);
         const decoder = new TextDecoder('utf-8');
@@ -315,6 +342,7 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
                     if (userMessage) err.userMessage = userMessage;
                     throw err;
                 }
+                accepted = true;
                 console.log('SSE stream connected successfully');
 
                 const reader = response.body.getReader();
@@ -337,9 +365,9 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
                 if (finished || clientClosed) {
                     return;
                 }
-                // Stream ended without a `done` event: EventSource would
-                // auto-reconnect here, so we do too.
-                scheduleReconnect();
+                // Stream ended without a `done` event. The run already
+                // counted, so report it rather than re-running it.
+                failAfterAccept();
             })
             .catch(error => {
                 if (clientClosed || finished || error.name === 'AbortError') {
@@ -355,8 +383,13 @@ function getChatResponseStream(question, selectedModel, promptMode, useRAG, useM
                     }
                     return;
                 }
-                // Network-level failure: EventSource would retry.
-                scheduleReconnect();
+                // Network-level failure: retry only if the server never
+                // accepted the request (nothing was run or counted yet).
+                if (accepted) {
+                    failAfterAccept();
+                } else {
+                    scheduleReconnect();
+                }
             });
     }
 

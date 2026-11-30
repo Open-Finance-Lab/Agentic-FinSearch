@@ -306,18 +306,41 @@ class AgentBudgetDefaultsTests(SimpleTestCase):
         with mock.patch.dict("os.environ", {"AGENT_X": "0"}):
             self.assertEqual(agent_budget._env_int("AGENT_X", 7), 0)
 
-    def test_env_int_strips_inline_comment(self):
-        # --env-file passes "0  # kill" through verbatim; it must still read 0.
-        with mock.patch.dict("os.environ", {"AGENT_X": "0  # kill"}):
-            self.assertEqual(agent_budget._env_int("AGENT_X", 7), 0)
+    def test_env_int_strips_inline_comment_and_quotes(self):
+        # --env-file passes comments and quotes through verbatim.
+        for raw, want in (("0  # kill", 0), ('"500"', 500), ("'500'", 500)):
+            with self.subTest(raw=raw), \
+                    mock.patch.dict("os.environ", {"AGENT_X": raw}):
+                self.assertEqual(agent_budget._env_int("AGENT_X", 7), want)
 
-    def test_env_int_malformed_fails_closed_instead_of_crashing_import(self):
-        # A typo in a spend cap must stop runs visibly, not keep the default.
-        for bad in ("200/day", "-5", "off", "0."):
+    def test_env_int_malformed_returns_none_with_error_log(self):
+        for bad in ("200/day", "-5", "off", "0.", '"3x"'):
             with self.subTest(bad=bad), \
                     mock.patch.dict("os.environ", {"AGENT_X": bad}), \
                     self.assertLogs("api.agent_budget", level="ERROR"):
-                self.assertEqual(agent_budget._env_int("AGENT_X", 7), 0)
+                self.assertIsNone(agent_budget._env_int("AGENT_X", 7))
+
+    def test_resolve_limits_defaults_when_env_unset(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(agent_budget._resolve_limits(), (
+                agent_budget.DEFAULT_MAX_CONCURRENCY,
+                agent_budget.DEFAULT_DAILY_RUN_BUDGET,
+                agent_budget.DEFAULT_GLOBAL_DAILY_CEILING,
+            ))
+
+    def test_resolve_limits_malformed_knob_fails_closed_via_global_ceiling(self):
+        # A typo in ANY knob (concurrency included) kills runs through the
+        # global ceiling (429 daily cap), never concurrency=0 (503 "busy").
+        for name in ("AGENT_MAX_CONCURRENCY", "AGENT_DAILY_RUN_BUDGET",
+                     "AGENT_GLOBAL_DAILY_CEILING"):
+            with self.subTest(name=name), \
+                    mock.patch.dict("os.environ", {name: "3x"}, clear=True), \
+                    self.assertLogs("api.agent_budget", level="ERROR"):
+                self.assertEqual(agent_budget._resolve_limits(), (
+                    agent_budget.DEFAULT_MAX_CONCURRENCY,
+                    agent_budget.DEFAULT_DAILY_RUN_BUDGET,
+                    0,
+                ))
 
     def test_env_example_matches_code_defaults(self):
         # The commented knobs in .env.production.example must not drift from
@@ -351,6 +374,11 @@ class AgentBudgetDefaultsTests(SimpleTestCase):
                     pass
         cache.clear()
         self.assertEqual(ctx.exception.retry_after, 30)
+
+    def test_seconds_until_utc_reset_rounds_up(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 11, 29, 23, 59, 30, 600000, tzinfo=timezone.utc)
+        self.assertEqual(agent_budget.seconds_until_utc_reset(now), 30)
 
     def test_seconds_until_utc_reset_points_at_next_midnight(self):
         from datetime import datetime, timezone

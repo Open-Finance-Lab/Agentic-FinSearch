@@ -23,6 +23,7 @@ Three independent ceilings are enforced per run, in a fixed order so a
   3. per-identity — runs for one identity (``ip:<addr>`` today) for the day.
 """
 import logging
+import math
 import os
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -65,16 +66,16 @@ DEFAULT_DAILY_RUN_BUDGET = 30
 DEFAULT_GLOBAL_DAILY_CEILING = 200
 
 
-def _env_int(name: str, default: int) -> int:
-    """Read a non-negative int knob from env; unset or blank -> ``default``.
+def _env_int(name: str, default: int):
+    """Read a non-negative int knob from env.
 
-    ``0`` is valid: AGENT_GLOBAL_DAILY_CEILING=0 is the kill switch (every run
-    gets the daily-cap 429). An inline ``# comment`` is stripped, since
-    ``--env-file`` passes it through verbatim. Any other malformed value FAILS
-    CLOSED to 0 with an ERROR log: for a spend cap, a typo must stop runs
-    visibly, never silently keep billing at the default. (Raising at import
-    would instead take down every worker, including non-agent endpoints.)"""
+    Unset or blank -> ``default``. An inline ``# comment`` and one pair of
+    surrounding quotes are stripped, since ``--env-file`` passes both through
+    verbatim. ``0`` is valid. Anything else malformed logs an ERROR and returns
+    ``None``; ``_resolve_limits`` turns that into a fail-closed kill switch."""
     raw = os.getenv(name, "").split("#", 1)[0].strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        raw = raw[1:-1].strip()
     if not raw:
         return default
     try:
@@ -83,14 +84,33 @@ def _env_int(name: str, default: int) -> int:
             raise ValueError
         return value
     except ValueError:
-        logger.error("%s=%r is not a non-negative integer; failing closed to 0", name, raw)
-        return 0
+        logger.error("%s=%r is not a non-negative integer; agent runs disabled", name, raw)
+        return None
+
+
+def _resolve_limits():
+    """(concurrency, per-identity daily, global daily) from env.
+
+    AGENT_GLOBAL_DAILY_CEILING=0 is the kill switch: every run gets the
+    daily-cap 429. A malformed value in ANY knob fails closed through that
+    same switch (global ceiling -> 0, other knobs keep their defaults): for a
+    spend cap a typo must stop runs visibly, never silently keep billing at
+    the default, and never masquerade as a transient "busy, retry" 503 the
+    way concurrency=0 would. (Raising at import would instead take down every
+    worker, including non-agent endpoints.)"""
+    concurrency = _env_int("AGENT_MAX_CONCURRENCY", DEFAULT_MAX_CONCURRENCY)
+    per_identity = _env_int("AGENT_DAILY_RUN_BUDGET", DEFAULT_DAILY_RUN_BUDGET)
+    global_daily = _env_int("AGENT_GLOBAL_DAILY_CEILING", DEFAULT_GLOBAL_DAILY_CEILING)
+    malformed = None in (concurrency, per_identity, global_daily)
+    return (
+        DEFAULT_MAX_CONCURRENCY if concurrency is None else concurrency,
+        DEFAULT_DAILY_RUN_BUDGET if per_identity is None else per_identity,
+        0 if malformed else global_daily,
+    )
 
 
 # Read at module level so tests can monkeypatch the module attributes.
-AGENT_MAX_CONCURRENCY = _env_int("AGENT_MAX_CONCURRENCY", DEFAULT_MAX_CONCURRENCY)
-AGENT_DAILY_RUN_BUDGET = _env_int("AGENT_DAILY_RUN_BUDGET", DEFAULT_DAILY_RUN_BUDGET)
-AGENT_GLOBAL_DAILY_CEILING = _env_int("AGENT_GLOBAL_DAILY_CEILING", DEFAULT_GLOBAL_DAILY_CEILING)
+AGENT_MAX_CONCURRENCY, AGENT_DAILY_RUN_BUDGET, AGENT_GLOBAL_DAILY_CEILING = _resolve_limits()
 logger.info(
     "agent budget limits: concurrency=%s per_identity_daily=%s global_daily=%s",
     AGENT_MAX_CONCURRENCY, AGENT_DAILY_RUN_BUDGET, AGENT_GLOBAL_DAILY_CEILING,
@@ -119,7 +139,8 @@ def seconds_until_utc_reset(now=None) -> int:
     if now is None:
         now = datetime.now(timezone.utc)
     midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    return max(1, int((midnight - now).total_seconds()))
+    # ceil: rounding down could point a client just before the rollover.
+    return max(1, math.ceil((midnight - now).total_seconds()))
 
 
 def _incr(key: str, ttl: int) -> int:

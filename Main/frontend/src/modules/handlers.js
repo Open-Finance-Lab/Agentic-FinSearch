@@ -728,8 +728,15 @@ async function handleChatResponse(question, promptMode = false, useStreaming = t
       .catch((error) => {
         console.error('There was a problem with your fetch operation:', error);
         responseElement.style.display = 'block';
-        responseElement.innerHTML = `<strong>FinSearch:</strong> Failed to load response.`;
-        loadingCard.fail('Network error');
+        if (error && error.userMessage) {
+          // Fixed client-side text (slotRejection.js); append as text, not HTML.
+          responseElement.innerHTML = '<strong>FinSearch:</strong> ';
+          responseElement.append(error.userMessage);
+          loadingCard.fail('Unavailable');
+        } else {
+          responseElement.innerHTML = `<strong>FinSearch:</strong> Failed to load response.`;
+          loadingCard.fail('Network error');
+        }
       });
   }
 }
