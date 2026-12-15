@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Agentic FinSearch",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "Agentic FinSearch companion extension. Defaults to the hosted backend at agenticfinsearch.org, with optional local backend support.",
   "icons": {
     "16": "assets/16x16_icon.png",
@@ -49,6 +49,7 @@
       "resources": [
         "fonts/*.woff",
         "fonts/*.woff2",
+        "fonts/*.ttf",
         "assets/*.png"
       ],
       "matches": [

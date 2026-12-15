@@ -43,10 +43,33 @@ if (fs.existsSync(mainJsPath)) {
   );
 }
 
+// KaTeX's script writes class names that only its own stylesheet knows, and releases
+// rename them (0.16 `.sizing` became `.katex-sizing`). A mismatch still builds and
+// still renders, but superscripts come out full size, so compare the versions here.
+const katexJsPath = path.join(distDir, 'vendor', 'katex.min.js');
+const cssPath = path.join(distDir, 'styles.css');
+if (fs.existsSync(katexJsPath) && fs.existsSync(cssPath)) {
+  const css = fs.readFileSync(cssPath, 'utf8');
+  const jsVersion = fs.readFileSync(katexJsPath, 'utf8').match(/version:\s*"(\d+\.\d+\.\d+)"/)?.[1];
+  const cssVersion = css.match(/\.katex-version:+after\s*\{\s*content:\s*"([^"]+)"/)?.[1];
+  if (jsVersion && jsVersion === cssVersion) {
+    console.log(`KaTeX: script and stylesheet are both ${jsVersion}`);
+  } else {
+    console.error(`KaTeX mismatch: script ${jsVersion}, stylesheet ${cssVersion}`);
+    allGood = false;
+  }
+
+  // A content script's relative url() resolves against the host page, not the extension.
+  if (/url\(["']?fonts\//.test(css)) {
+    console.error('styles.css has relative font URLs; they will 404 on the host page');
+    allGood = false;
+  }
+}
+
 if (allGood) {
   console.log(`\nAll required files are present in dist/. Update the plugin in your browser to verify the updates!\n`);
   process.exit(0);
 } else {
-  console.error(`\nSome files are missing. Make sure Webpack and copy-webpack-plugin ran correctly.\n`);
+  console.error(`\nBuild check failed; see the messages above.\n`);
   process.exit(1);
 }

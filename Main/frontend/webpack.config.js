@@ -168,6 +168,10 @@ module.exports = {
             { from: 'src/manifest.json', to: '.' },
             { from: 'src/assets/', to: 'assets/' },
             { from: 'src/vendor/', to: 'vendor/' },
+            // From the package, like its CSS and fonts (build-css.js), so the three
+            // can't drift apart. check-dist.js fails the build if they do.
+            { from: 'node_modules/katex/dist/katex.min.js', to: 'vendor/katex.min.js' },
+            { from: 'node_modules/katex/dist/contrib/auto-render.min.js', to: 'vendor/katex-auto-render.min.js' },
           ],
         }),
       ],
