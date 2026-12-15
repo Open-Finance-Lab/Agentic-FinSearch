@@ -28,7 +28,7 @@
 # a bump to the deploy action itself is never exercised pre-merge, and merging any
 # Main/backend/** change pushes to the droplet. The eight frontend/docs PRs had no CI at
 # all (no lockfile -- see #386 -- and no frontend suite), so they looked identical to a
-# validated one. (bun.lock is committed now; there is still no frontend CI.)
+# validated one. (The frontend has both now: bun.lock and frontend-tests.yml.)
 #
 # This costs nothing on the security side. `ignore` and `open-pull-requests-limit` are
 # VERSION-update options only: security updates are exempt from both and keep arriving
@@ -101,9 +101,8 @@ updates:
     open-pull-requests-limit: 3
     commit-message:
       prefix: "build(deps)"
-    # Majors matter most here of all six: with no frontend CI, a bump is reviewed by
-    # reading the diff and nothing else. #379/#380 (@babel 7->8)
-    # would have merged on a bare NEUTRAL check.
+    # frontend-tests.yml runs the unit tests and the build on every bump, but nothing
+    # loads the extension in a browser, so majors (#379/#380, @babel 7->8) stay manual.
     ignore:
       - dependency-name: "*"
         update-types:

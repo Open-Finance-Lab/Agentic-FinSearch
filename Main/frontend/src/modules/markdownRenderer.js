@@ -10,7 +10,7 @@ import texmath from 'markdown-it-texmath';
 import createDOMPurify from 'dompurify';
 
 // DOMPurify needs an explicit window in non-browser runtimes (the bun +
-// happy-dom test harness registers `window` as a global before this module
+// jsdom test harness registers `window` as a global before this module
 // loads; in the webpack browser bundle `window` is the page global).
 const DOMPurify = createDOMPurify(window);
 
