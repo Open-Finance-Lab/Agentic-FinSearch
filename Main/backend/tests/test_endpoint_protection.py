@@ -588,7 +588,7 @@ class DualAcceptChatViewTests(SimpleTestCase):
     def test_valid_but_non_object_json_body_falls_back_to_query(self):
         # (f) companion: valid JSON that is not an object (here: a list) is
         # tolerated as an empty body — same stance as
-        # datascraper.session_key._caller_session_id.
+        # datascraper.session_key.caller_session_id.
         req = self.factory.post(
             "/get_chat_response/?question=from+query",
             data="[]",

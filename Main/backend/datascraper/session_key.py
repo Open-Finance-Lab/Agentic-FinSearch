@@ -27,11 +27,13 @@ logger = logging.getLogger(__name__)
 CONV_ID_KEY = "conv_id"
 
 
-def _caller_session_id(request: HttpRequest) -> Optional[str]:
+def caller_session_id(request: HttpRequest) -> Optional[str]:
     """Read a caller-supplied ``session_id`` from GET then the POST JSON body.
 
     This value is NEVER trusted as the cache key on its own; it is used only as
-    a sub-namespace under the cookie root.
+    a sub-namespace under the cookie root. It is also the only id safe to return
+    to the caller: the derived ``root:sub`` key would be namespaced a second time
+    when sent back.
     """
     custom = request.GET.get("session_id")
     if not custom and request.method == "POST":
@@ -76,7 +78,7 @@ def derive_conversation_key(request: HttpRequest) -> str:
     cookie root, so caller A (root_a) can never reach caller B's key (root_b:*).
     """
     root = _cookie_root(request)
-    custom = _caller_session_id(request)
+    custom = caller_session_id(request)
     if custom:
         return f"{root}:{custom}"
     return root
