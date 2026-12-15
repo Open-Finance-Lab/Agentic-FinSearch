@@ -205,6 +205,27 @@ def _extract_article_text(page) -> str:
     return page.evaluate("document.body ? document.body.innerText : ''")
 
 
+# How a 404 page names itself in its title or main heading.
+_NOT_FOUND_RE = re.compile(
+    r"\b404\b|\berror\b"
+    r"|(?:not|n['\u2019]t)(?: \w+){0,2} (?:found|find|exist|available)"
+    r"|no longer (?:exists?|available)"
+    r"|不存在|找不到|未找到",
+    re.IGNORECASE,
+)
+
+
+def _is_not_found_page(page, text: str) -> bool:
+    """Whether a page served with a 404 really is an error page. Static hosts serve
+    a single-page app's deep links through 404.html, and the app then renders the
+    real content. Length alone cannot tell: large sites fill their 404 page with
+    navigation and trending stories."""
+    if len(text) <= 200:
+        return True
+    headings = [page.title(), *page.locator("h1").all_inner_texts()]
+    return any(_NOT_FOUND_RE.search(h) for h in headings)
+
+
 def scrape_with_playwright(url: str) -> str:
     """Fallback scraping using Playwright for SPAs."""
     try:
@@ -249,9 +270,11 @@ def scrape_with_playwright(url: str) -> str:
                     return ""
 
                 # goto resolves normally on 4xx/5xx; without this the error page's
-                # text ("403 Forbidden") is returned as the page's content.
-                if response is not None and response.status >= 400:
-                    logger.warning(f"Playwright scraping got HTTP {response.status} for {url}")
+                # text ("403 Forbidden") is returned as the page's content. A 404 is
+                # judged once rendered: see _is_not_found_page.
+                status = response.status if response is not None else 200
+                if status >= 400 and status != 404:
+                    logger.warning(f"Playwright scraping got HTTP {status} for {url}")
                     return ""
 
                 try:
@@ -260,8 +283,11 @@ def scrape_with_playwright(url: str) -> str:
                     pass
 
                 _dismiss_cookie_consent(page)
-                text = _extract_article_text(page)
-                return _clean_text(text)
+                text = _clean_text(_extract_article_text(page))
+                if status == 404 and _is_not_found_page(page, text):
+                    logger.warning(f"Playwright scraping got HTTP 404 for {url}")
+                    return ""
+                return text
             finally:
                 browser.close()
 

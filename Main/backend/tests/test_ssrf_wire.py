@@ -171,20 +171,54 @@ class PlaywrightFallbackRouteGuardTests(SimpleTestCase):
 class PlaywrightFallbackErrorPageTests(SimpleTestCase):
     """#470: an error page's text must not come back as the page's content."""
 
-    def _scrape(self, goto_result):
+    REPORT = "Q3 revenue rose 12% to $4.1 billion on cloud demand. " * 10
+
+    def _scrape(self, goto_result, text="page text", title="", headings=()):
         sp_cm, page, _ = _sync_pw_mocks()
         page.goto.return_value = goto_result
+        page.title.return_value = title
+        page.locator.return_value.all_inner_texts.return_value = list(headings)
         with patch("datascraper.ssrf_guard.validate_fetch_url", side_effect=lambda u: u), \
              patch("datascraper.ssrf_guard.install_route_guard_sync"), \
-             patch("datascraper.url_tools._extract_article_text", return_value="page text"), \
+             patch("datascraper.url_tools._extract_article_text", return_value=text), \
              patch("datascraper.url_tools._dismiss_cookie_consent"), \
              patch("playwright.sync_api.sync_playwright", return_value=sp_cm):
             return scrape_with_playwright("http://example.com/x")
 
     def test_error_status_returns_nothing(self):
-        for status in (400, 403, 404, 500, 503):
+        # Long text does not redeem these: block pages and outage pages can be long.
+        for status in (400, 401, 403, 429, 500, 503):
             with self.subTest(status=status):
-                self.assertEqual(self._scrape(MagicMock(status=status)), "")
+                self.assertEqual(
+                    self._scrape(MagicMock(status=status), text=self.REPORT), ""
+                )
+
+    def test_404_that_renders_real_content_returns_the_text(self):
+        # Static hosts serve a single-page app's deep links through 404.html.
+        text = self._scrape(
+            MagicMock(status=404), text=self.REPORT,
+            title="Q3 report | Example", headings=["Q3 results"],
+        )
+        self.assertEqual(text, self.REPORT.strip())
+
+    def test_404_with_little_text_returns_nothing(self):
+        self.assertEqual(self._scrape(MagicMock(status=404), text="Nothing here."), "")
+
+    def test_404_that_says_so_returns_nothing_however_long(self):
+        # Large sites pad their 404 page with navigation and trending stories.
+        for title, headings in (
+            ("404 | Example", []),
+            ("Example", ["Page not found"]),
+            ("Example", ["This page could not be found."]),
+            ("Example", ["Sorry, this page isn\u2019t available"]),
+            ("Example", ["We can't seem to find that page"]),
+            ("Example", ["The page you requested does not exist"]),
+            ("\u9875\u9762\u4e0d\u5b58\u5728", []),
+        ):
+            with self.subTest(title=title, headings=headings):
+                self.assertEqual(
+                    self._scrape(MagicMock(status=404), text=self.REPORT,
+                                 title=title, headings=headings), "")
 
     def test_ok_status_returns_the_text(self):
         self.assertEqual(self._scrape(MagicMock(status=200)), "page text")
