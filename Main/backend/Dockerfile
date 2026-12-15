@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/playwright/python:v1.65.2-jammy
+FROM mcr.microsoft.com/playwright/python:v1.66.0-jammy
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     software-properties-common \
