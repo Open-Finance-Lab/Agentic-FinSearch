@@ -1,10 +1,13 @@
 """Tests for datascraper.ssrf_guard (P0 Root B.1 SSRF guard)."""
 import asyncio
+import os
 import socket
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import requests
 from django.test import SimpleTestCase
 
 from datascraper import ssrf_guard
@@ -517,6 +520,98 @@ class PinnedSessionCacheTests(SimpleTestCase):
         built[0].close.assert_called_once()     # both closed at page teardown
         built[1].close.assert_called_once()
         self.assertEqual(cache._stale, [])
+
+
+class HostHeaderOnTheWireTests(SimpleTestCase):
+    """Pinning must change where we CONNECT, never which site we ASK for (#470).
+
+    These run against a real local server and fake only DNS + the block-check,
+    because the bug lived below every seam the other tests mock: the pinned IP
+    went out as the Host header and most sites rejected the request."""
+
+    def setUp(self):
+        self.hosts = hosts = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"  # keep-alive, as the session cache uses
+
+            def do_GET(self):
+                hosts.append(self.headers.get_all("Host"))
+                if self.path.startswith("/to/"):
+                    self.send_response(302)
+                    self.send_header(
+                        "Location",
+                        f"http://{self.path[4:]}:{self.server.server_port}/",
+                    )
+                else:
+                    self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        server.daemon_threads = True
+        self.port = server.server_port
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        # A developer's http_proxy would otherwise receive these requests instead.
+        env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+        env_patcher = patch.dict(os.environ, env, clear=True)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+
+        for target, value in (("_resolve_ips", ["127.0.0.1"]), ("_is_blocked_ip", False)):
+            patcher = patch(f"datascraper.ssrf_guard.{target}", return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_safe_get_sends_the_site_not_the_pinned_ip(self):
+        safe_get(f"http://site.test:{self.port}/")
+        self.assertEqual(self.hosts, [[f"site.test:{self.port}"]])
+
+    def test_safe_get_redirect_sends_the_new_host(self):
+        safe_get(f"http://a.test:{self.port}/to/b.test")
+        self.assertEqual(
+            self.hosts, [[f"a.test:{self.port}"], [f"b.test:{self.port}"]]
+        )
+
+    def test_session_cache_sends_the_site_on_every_hop(self):
+        cache = ssrf_guard._PinnedSessionCache()
+        self.addCleanup(cache.close)
+        cache.fetch(f"http://a.test:{self.port}/")
+        cache.fetch(f"http://a.test:{self.port}/to/b.test")
+        self.assertEqual(
+            self.hosts,
+            [[f"a.test:{self.port}"], [f"a.test:{self.port}"], [f"b.test:{self.port}"]],
+        )
+
+    def test_caller_supplied_host_cannot_override_the_url(self):
+        safe_get(f"http://site.test:{self.port}/", headers={"host": "other.test"})
+        self.assertEqual(self.hosts, [[f"site.test:{self.port}"]])
+
+
+class HostHeaderValueTests(SimpleTestCase):
+    """Host forms a local server on a random port cannot exercise."""
+
+    def test_host_value(self):
+        cases = {
+            "http://example.com/": "example.com",
+            "http://example.com:80/": "example.com",
+            "https://example.com:443/": "example.com",
+            "https://example.com:80/": "example.com:80",
+            "https://user:secret@example.com:8443/": "example.com:8443",
+            "http://[2606:4700::1111]:8080/": "[2606:4700::1111]:8080",
+        }
+        adapter = ssrf_guard._PinnedHTTPAdapter("93.184.216.34", "example.com")
+        for url, expected in cases.items():
+            with self.subTest(url=url):
+                request = requests.Request("GET", url).prepare()
+                adapter.add_headers(request)
+                self.assertEqual(request.headers.get("Host"), expected)
 
 
 class AssertSafePageUrlTests(SimpleTestCase):

@@ -240,12 +240,18 @@ def scrape_with_playwright(url: str) -> str:
                 page.add_init_script(ssrf_guard.DISABLE_WEBRTC_JS)
 
                 logger.info(f"Playwright scraping: {url}")
-                page.goto(url, timeout=30000, wait_until="domcontentloaded")
+                response = page.goto(url, timeout=30000, wait_until="domcontentloaded")
 
                 try:
                     ssrf_guard.validate_fetch_url(page.url)
                 except ssrf_guard.UnsafeURLError as exc:
                     logger.warning(f"[SSRF] Playwright fallback landed on unsafe URL {page.url}: {exc}")
+                    return ""
+
+                # goto resolves normally on 4xx/5xx; without this the error page's
+                # text ("403 Forbidden") is returned as the page's content.
+                if response is not None and response.status >= 400:
+                    logger.warning(f"Playwright scraping got HTTP {response.status} for {url}")
                     return ""
 
                 try:

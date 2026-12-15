@@ -53,6 +53,7 @@ MAX_FETCH_BYTES = int(os.getenv("SCRAPE_MAX_BYTES", "10485760"))
 MAX_REDIRECTS = int(os.getenv("SCRAPE_MAX_REDIRECTS", "3"))
 
 _ALLOWED_SCHEMES = ("http", "https")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 _STREAM_CHUNK_BYTES = 65536
 
@@ -225,6 +226,19 @@ def validate_fetch_url(url: str) -> str:
     return url
 
 
+def _host_header(url: str) -> str:
+    """The ``Host`` value for ``url``: its hostname, plus the port when it is not
+    the scheme's default. Built from the parsed parts rather than ``netloc``, which
+    would also carry any ``user:password@``."""
+    parsed = urlparse(url)
+    host = parsed.hostname
+    if ":" in host:  # IPv6 literal: urlparse strips the brackets
+        host = f"[{host}]"
+    if parsed.port is None or parsed.port == _DEFAULT_PORTS.get(parsed.scheme):
+        return host
+    return f"{host}:{parsed.port}"
+
+
 class _PinnedHTTPAdapter(HTTPAdapter):
     """HTTPAdapter that forces the TCP connection to a pre-validated IP while
     preserving the original Host header and (for TLS) SNI + cert-hostname
@@ -245,6 +259,13 @@ class _PinnedHTTPAdapter(HTTPAdapter):
             pool_kwargs["server_hostname"] = self._pinned_host
             pool_kwargs["assert_hostname"] = self._pinned_host
         return host_params, pool_kwargs
+
+    def add_headers(self, request, **kwargs):
+        """Send the URL's own host. The pool is keyed on the pinned IP, so urllib3
+        would otherwise derive ``Host`` from the IP and most sites reject that
+        (#470). Always overwrites: a caller-supplied ``Host`` must not name a
+        different site than the one validated."""
+        request.headers["Host"] = _host_header(request.url)
 
 
 def _pinned_fetch(

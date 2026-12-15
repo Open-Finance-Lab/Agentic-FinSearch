@@ -1032,7 +1032,7 @@ def add_webtext(request: HttpRequest) -> JsonResponse:
             source_type="js_scraping"
         )
 
-        stats = integration.get_context_stats(session_id)
+        stats = get_context_manager().get_session_stats(session_id)
 
         logger.info(f"Interaction [web_content]: URL={current_url}, Msg='Web content received'")
 

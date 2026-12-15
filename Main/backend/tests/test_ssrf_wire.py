@@ -58,6 +58,7 @@ def _sync_pw_mocks():
     .new_context() -> context.new_page() -> page. Returns (sp_cm, page, launch_kwargs)."""
     page = MagicMock()
     page.url = "http://example.com/x"
+    page.goto.return_value.status = 200
     ctx = MagicMock()
     ctx.new_page.return_value = page
     browser = MagicMock()
@@ -165,6 +166,32 @@ class PlaywrightFallbackRouteGuardTests(SimpleTestCase):
             order["goto_called_at_install"],
             "install_route_guard_sync must be called BEFORE page.goto",
         )
+
+
+class PlaywrightFallbackErrorPageTests(SimpleTestCase):
+    """#470: an error page's text must not come back as the page's content."""
+
+    def _scrape(self, goto_result):
+        sp_cm, page, _ = _sync_pw_mocks()
+        page.goto.return_value = goto_result
+        with patch("datascraper.ssrf_guard.validate_fetch_url", side_effect=lambda u: u), \
+             patch("datascraper.ssrf_guard.install_route_guard_sync"), \
+             patch("datascraper.url_tools._extract_article_text", return_value="page text"), \
+             patch("datascraper.url_tools._dismiss_cookie_consent"), \
+             patch("playwright.sync_api.sync_playwright", return_value=sp_cm):
+            return scrape_with_playwright("http://example.com/x")
+
+    def test_error_status_returns_nothing(self):
+        for status in (400, 403, 404, 500, 503):
+            with self.subTest(status=status):
+                self.assertEqual(self._scrape(MagicMock(status=status)), "")
+
+    def test_ok_status_returns_the_text(self):
+        self.assertEqual(self._scrape(MagicMock(status=200)), "page text")
+
+    def test_navigation_without_a_response_returns_the_text(self):
+        # Playwright's goto returns None for same-document navigations.
+        self.assertEqual(self._scrape(None), "page text")
 
 
 class PlaywrightNavigateSinkTests(SimpleTestCase):
