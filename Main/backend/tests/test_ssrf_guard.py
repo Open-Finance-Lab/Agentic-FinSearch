@@ -594,6 +594,65 @@ class HostHeaderOnTheWireTests(SimpleTestCase):
         self.assertEqual(self.hosts, [[f"site.test:{self.port}"]])
 
 
+class RedirectCredentialTests(SimpleTestCase):
+    """The browser picked Cookie/Authorization for the URL it asked for, so a
+    redirect must not carry them to another site."""
+
+    CREDENTIALS = {"Cookie": "sid=secret", "authorization": "Bearer t", "User-Agent": "UA"}
+
+    def _headers_per_hop(self, *urls):
+        """Follow ``urls`` as one redirect chain through both fetch paths, and
+        return the lower-cased header names each hop was sent."""
+        chains = []
+        for path in ("safe_get", "session_cache"):
+            replies = [_FakeResp(status_code=302, location=u) for u in urls[1:]]
+            replies.append(_FakeResp(chunks=[b"ok"]))
+            sent = []
+
+            def fake_get(_session, _url, headers=None, **_kwargs):
+                sent.append({k.lower() for k in headers})
+                return replies[len(sent) - 1]
+
+            with patch("datascraper.ssrf_guard._resolve_ips", return_value=["93.184.216.34"]), \
+                 patch("requests.Session.get", autospec=True, side_effect=fake_get):
+                if path == "safe_get":
+                    safe_get(urls[0], headers=self.CREDENTIALS)
+                else:
+                    cache = ssrf_guard._PinnedSessionCache()
+                    self.addCleanup(cache.close)
+                    cache.fetch(urls[0], headers=self.CREDENTIALS)
+            chains.append(sent)
+        self.assertEqual(chains[0], chains[1], "the two fetch paths disagree")
+        return chains[0]
+
+    ALL = {"cookie", "authorization", "user-agent"}
+    BARE = {"user-agent"}
+
+    def test_dropped_on_another_host(self):
+        self.assertEqual(
+            self._headers_per_hop("https://a.test/", "https://b.test/"),
+            [self.ALL, self.BARE],
+        )
+
+    def test_dropped_when_https_falls_back_to_http(self):
+        self.assertEqual(
+            self._headers_per_hop("https://a.test/", "http://a.test/"),
+            [self.ALL, self.BARE],
+        )
+
+    def test_kept_on_the_same_host(self):
+        self.assertEqual(
+            self._headers_per_hop("http://a.test/", "https://A.test/x"),
+            [self.ALL, self.ALL],
+        )
+
+    def test_a_site_in_the_middle_never_sees_them(self):
+        self.assertEqual(
+            self._headers_per_hop("https://a.test/", "https://b.test/", "https://a.test/y"),
+            [self.ALL, self.BARE, self.ALL],
+        )
+
+
 class HostHeaderValueTests(SimpleTestCase):
     """Host forms a local server on a random port cannot exercise."""
 

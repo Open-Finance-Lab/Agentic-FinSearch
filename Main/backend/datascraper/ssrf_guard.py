@@ -113,6 +113,10 @@ _NON_FORWARDABLE_REQUEST_HEADERS = frozenset(
      "connection", "accept-encoding"}
 )
 
+# Request headers that belong to the site they were chosen for, so a redirect to
+# another site must not carry them (see _headers_for_hop).
+_CREDENTIAL_HEADERS = frozenset({"cookie", "authorization"})
+
 
 class UnsafeURLError(ValueError):
     """Raised when a URL, host, or resolved IP is rejected by the SSRF guard."""
@@ -323,16 +327,31 @@ def _enforce_byte_cap(response: requests.Response, max_bytes: int) -> requests.R
     return response
 
 
-def _follow_redirects(url, fetch_one, max_bytes, max_redirects):
+def _headers_for_hop(headers: Optional[dict], url: str, current: str) -> Optional[dict]:
+    """The caller's ``headers`` for ``url``, as they may be sent to ``current``, a
+    hop of its redirect chain: credentials only go back to the same host, and never
+    from https down to http. A browser would choose cookies afresh for each hop, but
+    we follow redirects ourselves and cannot see its cookie jar, so a subdomain that
+    shares cookies goes without."""
+    if not headers:
+        return headers
+    first, hop = urlparse(url), urlparse(current)
+    downgraded = first.scheme == "https" and hop.scheme != "https"
+    if hop.hostname == first.hostname and not downgraded:
+        return headers
+    return {k: v for k, v in headers.items() if k.lower() not in _CREDENTIAL_HEADERS}
+
+
+def _follow_redirects(url, headers, fetch_one, max_bytes, max_redirects):
     """Drive the redirect + byte-cap loop shared by :func:`safe_get` and
-    :meth:`_PinnedSessionCache.fetch`. ``fetch_one(current_url)`` MUST return a
-    streaming, non-redirecting response whose connection is pinned to a
+    :meth:`_PinnedSessionCache.fetch`. ``fetch_one(current_url, hop_headers)`` MUST
+    return a streaming, non-redirecting response whose connection is pinned to a
     freshly-validated public IP for ``current_url``'s host — that per-hop
     re-validation is what makes following a ``Location`` header safe. Returns the
     final :class:`requests.Response` with a bounded, buffered body."""
     current = url
     for _ in range(max_redirects + 1):
-        response = fetch_one(current)
+        response = fetch_one(current, _headers_for_hop(headers, url, current))
         location = response.headers.get("Location")
         if response.status_code in _REDIRECT_STATUSES and location:
             response.close()
@@ -360,10 +379,10 @@ def safe_get(
     the final :class:`requests.Response` with a bounded, buffered body. Stateless:
     each hop builds a fresh pinned session (see ``_PinnedSessionCache`` for the
     keep-alive variant used by the in-browser route guards)."""
-    def _fetch_one(current):
+    def _fetch_one(current, hop_headers):
         _host, ip = _check_and_resolve(current)
-        return _pinned_fetch(current, ip, headers, timeout)
-    return _follow_redirects(url, _fetch_one, max_bytes, max_redirects)
+        return _pinned_fetch(current, ip, hop_headers, timeout)
+    return _follow_redirects(url, headers, _fetch_one, max_bytes, max_redirects)
 
 
 class _PinnedSessionCache:
@@ -440,17 +459,17 @@ class _PinnedSessionCache:
         """:func:`safe_get`'s redirect + byte-cap contract, but each hop reuses
         the host's pinned keep-alive session. Validates scheme + host per hop and
         resolves/block-checks per host (cache miss or expiry)."""
-        def _fetch_one(current):
+        def _fetch_one(current, hop_headers):
             host = _validated_host(current)
             session = self._session_for(host)
             return session.get(
                 current,
-                headers=headers,
+                headers=hop_headers,
                 timeout=timeout,
                 stream=True,
                 allow_redirects=False,
             )
-        return _follow_redirects(url, _fetch_one, max_bytes, max_redirects)
+        return _follow_redirects(url, headers, _fetch_one, max_bytes, max_redirects)
 
     def close(self) -> None:
         """Close every cached session (its keep-alive sockets), including those
