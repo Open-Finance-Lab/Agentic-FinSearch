@@ -51,7 +51,7 @@ The MCP system consists of two layers:
 **MCP Servers** (``mcp_server/``):
 
 - ``yahoo_finance_server.py``: Custom Yahoo Finance server using ``yfinance``.
-- ``tradingview/``: Custom TradingView server using ``tradingview-ta`` and ``tradingview-screener``.
+- ``tradingview/``: Custom TradingView server using ``tradingview-ta`` and a vendored copy of ``tradingview-screener`` 3.2.2 (in ``tradingview/_vendor/``). The original package was deleted from PyPI, so do not install it from there.
 - ``xbrl/``: XBRL taxonomy server (US-GAAP 2026 taxonomy search and validation) plus bundled sample filings.
 - ``handlers/``: Shared handler modules for MCP request processing.
 - ``cache.py``, ``errors.py``, ``executor.py``, ``validation.py``: Shared infrastructure.
