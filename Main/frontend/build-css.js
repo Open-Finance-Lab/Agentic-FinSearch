@@ -17,7 +17,10 @@ cssFiles.forEach(file => {
 });
 
 if (fs.existsSync(katexCssPath)) {
-    const katexCssContent = fs.readFileSync(katexCssPath, 'utf8');
+    // Chrome resolves a content script's relative url() against the host page, so point
+    // the fonts at the extension. Chrome fills in __MSG_@@extension_id__ when it injects this.
+    const katexCssContent = fs.readFileSync(katexCssPath, 'utf8')
+        .replace(/url\(fonts\//g, 'url(chrome-extension://__MSG_@@extension_id__/fonts/');
     combinedCSS += `/* ===== katex.min.css ===== */\n${katexCssContent}\n\n`;
 } else {
     console.warn('KaTeX CSS not found; math styles may be missing.');
