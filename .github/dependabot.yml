@@ -90,6 +90,10 @@ updates:
   # LIMIT: Dependabot has no SECURITY updates for bun, only the scheduled ones below.
   # Alerts still show in the Security tab, but nobody gets a PR for them: bump by hand
   # (edit package.json, `bun install`, commit both files).
+  # And alerts cover only what package.json lists: GitHub does not read bun.lock, so an
+  # empty Security tab says nothing about transitive packages. Check those with
+  # `bun audit`. `bun update` keeps already-locked transitive versions, so to refresh
+  # them delete bun.lock, `bun install`, then re-run the tests and `bun run build:full`.
   - package-ecosystem: "bun"
     directory: "/Main/frontend"
     schedule:
