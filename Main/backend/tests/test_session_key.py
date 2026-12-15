@@ -95,12 +95,12 @@ class TestDeriveConversationKey(SimpleTestCase):
         # bug_005: a POST body that is valid JSON but NOT an object (null, a
         # list, a number, a bool, a bare string) must not crash with
         # AttributeError on body_data.get(...). It simply yields no caller id.
-        from datascraper.session_key import _caller_session_id
+        from datascraper.session_key import caller_session_id
         for raw in (b"null", b"[]", b"123", b"true", b'"hi"'):
             req = RequestFactory().post(
                 "/api/chat/", data=raw, content_type="application/json"
             )
-            self.assertIsNone(_caller_session_id(req), raw)
+            self.assertIsNone(caller_session_id(req), raw)
 
     def test_non_dict_json_body_still_derives_a_key(self):
         # End-to-end: an anonymous POST with a non-object JSON body must not

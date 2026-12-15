@@ -48,7 +48,7 @@ from datascraper.context_integration import (
     get_context_integration
 )
 from datascraper.url_tools import _scrape_url_impl as scrape_url
-from datascraper.session_key import derive_conversation_key
+from datascraper.session_key import caller_session_id, derive_conversation_key
 from datascraper import ssrf_guard
 
 from api.auth import require_bearer_auth
@@ -1038,7 +1038,8 @@ def add_webtext(request: HttpRequest) -> JsonResponse:
 
         return JsonResponse({
             'status': 'success',
-            'session_id': session_id,
+            # Not the derived key: the client sends this back (see caller_session_id).
+            'session_id': caller_session_id(request),
             'context_stats': {
                 'message_count': stats['message_count'],
                 'token_count': stats['token_count'],

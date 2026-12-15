@@ -14,7 +14,7 @@ of a ``POST`` + ``application/json`` request on top of ``request.GET``:
 - a syntactically valid body that is not a JSON object (``null``/``[]``/
   ``"str"``/``123``) and any non-string values inside an object are ignored
   (fall back to GET) — mirroring the tolerance of
-  ``datascraper.session_key._caller_session_id``.
+  ``datascraper.session_key.caller_session_id``.
 
 ``session_id`` note: the views never read ``session_id`` from this mapping;
 ``datascraper.session_key.derive_conversation_key`` reads GET-then-POST-body on
