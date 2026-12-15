@@ -1,14 +1,14 @@
 """TradingView Scanner API client logic.
 
 Uses tradingview-ta for individual symbol analysis and
-tradingview-screener for exchange-wide screening queries.
+tradingview-screener (vendored in _vendor/) for exchange-wide screening queries.
 """
 
 import logging
 from typing import Any, Dict, List
 
 from tradingview_ta import Interval, get_multiple_analysis
-from tradingview_screener import Query, col
+from mcp_server.tradingview._vendor.tradingview_screener import Query, col
 
 logger = logging.getLogger(__name__)
 
