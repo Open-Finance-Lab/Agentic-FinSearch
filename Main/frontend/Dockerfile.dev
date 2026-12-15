@@ -4,10 +4,10 @@ FROM oven/bun:1.4-slim
 WORKDIR /app
 
 # Copy package files
-COPY package.json bun.lock* ./
+COPY package.json bun.lock ./
 
-# Install dependencies
-RUN bun install
+# Install exactly what bun.lock pins; fail if it no longer satisfies package.json
+RUN bun install --frozen-lockfile
 
 # Copy source files
 COPY . .
