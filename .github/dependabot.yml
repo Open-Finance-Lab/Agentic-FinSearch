@@ -28,7 +28,7 @@
 # a bump to the deploy action itself is never exercised pre-merge, and merging any
 # Main/backend/** change pushes to the droplet. The eight frontend/docs PRs had no CI at
 # all (no lockfile -- see #386 -- and no frontend suite), so they looked identical to a
-# validated one.
+# validated one. (bun.lock is committed now; there is still no frontend CI.)
 #
 # This costs nothing on the security side. `ignore` and `open-pull-requests-limit` are
 # VERSION-update options only: security updates are exempt from both and keep arriving
@@ -84,20 +84,21 @@ updates:
           - "minor"
           - "patch"
 
-  # ---- JavaScript: frontend (npm) --------------------------------------------------
-  # NOTE: Main/frontend has package.json but NO committed lockfile, so Dependabot edits
-  # the manifest ranges only and installs stay non-reproducible. Committing a lockfile
-  # is a separate change (see the PR body's follow-ups) -- not folded in here, because
-  # generating one is a large diff that deserves its own review.
-  - package-ecosystem: "npm"
+  # ---- JavaScript: frontend (bun) --------------------------------------------------
+  # Must be "bun", not "npm": the frontend is locked by bun.lock, and the npm updater
+  # aborts on that ("misconfigured_tooling"), so every frontend run was failing.
+  # LIMIT: Dependabot has no SECURITY updates for bun, only the scheduled ones below.
+  # Alerts still show in the Security tab, but nobody gets a PR for them: bump by hand
+  # (edit package.json, `bun install`, commit both files).
+  - package-ecosystem: "bun"
     directory: "/Main/frontend"
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 3
     commit-message:
       prefix: "build(deps)"
-    # Majors matter most here of all six: with no lockfile and no frontend CI, an npm
-    # bump is reviewed by reading the diff and nothing else. #379/#380 (@babel 7->8)
+    # Majors matter most here of all six: with no frontend CI, a bump is reviewed by
+    # reading the diff and nothing else. #379/#380 (@babel 7->8)
     # would have merged on a bare NEUTRAL check.
     ignore:
       - dependency-name: "*"
