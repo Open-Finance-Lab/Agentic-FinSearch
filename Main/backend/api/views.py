@@ -1021,10 +1021,6 @@ def add_webtext(request: HttpRequest) -> JsonResponse:
 
         integration = get_context_integration()
 
-        MAX_CONTENT_LENGTH = 10000
-        if len(text_content) > MAX_CONTENT_LENGTH:
-            text_content = text_content[:MAX_CONTENT_LENGTH] + "... (truncated)"
-
         integration.add_web_content(
             request=request,
             text_content=text_content,
