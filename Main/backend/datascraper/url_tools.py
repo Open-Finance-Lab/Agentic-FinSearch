@@ -367,6 +367,11 @@ def _scrape_url_impl(url: str) -> str:
         logger.info(f"Compressing content for {url} (Length: {len(text)})")
         text = _smart_compress(text, url)
 
+    # With a raised compression threshold, an uncompressed page can exceed the
+    # context cap; the tool result goes straight to the agent, so cut it here.
+    if len(text) > page_limits.CONTENT_MAX_CHARS:
+        text = text[:page_limits.CONTENT_MAX_CHARS] + "... (truncated)"
+
     return json.dumps({
         "url": url,
         "content": text,

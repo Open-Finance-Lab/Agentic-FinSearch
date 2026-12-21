@@ -31,7 +31,12 @@ def _article(sentences):
 
 @pytest.fixture
 def scrape(monkeypatch):
-    """Run the real scrape on a canned page; report what was compressed."""
+    """Run the real scrape on a canned page; report what was compressed.
+
+    The limits start at their defaults whatever backend/.env sets (settings.py
+    loads it before this module is imported); a test may raise them after."""
+    monkeypatch.setattr(page_limits, "COMPRESS_MIN_CHARS", page_limits.DEFAULT_COMPRESS_MIN_CHARS)
+    monkeypatch.setattr(page_limits, "CONTENT_MAX_CHARS", page_limits.DEFAULT_CONTENT_MAX_CHARS)
     compressed = []
 
     def _compress(text, url):
@@ -78,6 +83,14 @@ def test_a_page_over_the_raised_threshold_is_still_compressed(scrape, monkeypatc
     assert compressed == [_article(360)]
 
 
+def test_an_uncompressed_page_over_the_cap_is_cut_there(scrape, monkeypatch):
+    monkeypatch.setattr(page_limits, "COMPRESS_MIN_CHARS", 40000)
+    monkeypatch.setattr(page_limits, "CONTENT_MAX_CHARS", 5000)
+    content, compressed = scrape(sentences=360)  # 8,999 characters
+    assert content == _article(360)[:5000] + "... (truncated)"
+    assert compressed == []
+
+
 @pytest.fixture
 def reloaded_limits(monkeypatch):
     """Re-read the environment, and put the module back afterwards."""
@@ -92,6 +105,32 @@ def test_both_limits_are_read_from_the_environment(monkeypatch, reloaded_limits)
     limits = reloaded_limits()
     assert limits.COMPRESS_MIN_CHARS == 40000
     assert limits.CONTENT_MAX_CHARS == 50000
+
+
+def test_unset_limits_are_4000_and_10000(monkeypatch, reloaded_limits):
+    monkeypatch.delenv("PAGE_COMPRESS_MIN_CHARS", raising=False)
+    monkeypatch.delenv("PAGE_CONTENT_MAX_CHARS", raising=False)
+    limits = reloaded_limits()
+    assert limits.COMPRESS_MIN_CHARS == 4000
+    assert limits.CONTENT_MAX_CHARS == 10000
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("40000  # self-hosted", 40000),
+    ('"40000"', 40000),
+    ("'40000'", 40000),
+    ("", 4000),
+    ("   ", 4000),
+    ("40,000", 4000),
+    ("forty", 4000),
+    ("0", 4000),
+    ("-1", 4000),
+])
+def test_a_malformed_limit_falls_back_instead_of_failing_import(
+    monkeypatch, reloaded_limits, raw, expected
+):
+    monkeypatch.setenv("PAGE_COMPRESS_MIN_CHARS", raw)
+    assert reloaded_limits().COMPRESS_MIN_CHARS == expected
 
 
 @override_settings(
@@ -112,6 +151,12 @@ class StoredPageLengthTests(SimpleTestCase):
     def setUp(self):
         cache.clear()
         self.addCleanup(cache.clear)
+        # Start from the default cap whatever backend/.env sets.
+        pin = mock.patch.object(
+            page_limits, "CONTENT_MAX_CHARS", page_limits.DEFAULT_CONTENT_MAX_CHARS
+        )
+        pin.start()
+        self.addCleanup(pin.stop)
 
     def _stored(self, text):
         client = Client()
