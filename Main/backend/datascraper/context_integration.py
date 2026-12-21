@@ -9,6 +9,7 @@ import logging
 from typing import Dict, List, Optional, Any
 from django.http import HttpRequest
 
+from . import page_limits
 from .unified_context_manager import (
     UnifiedContextManager,
     ContextMode,
@@ -115,9 +116,9 @@ class ContextIntegration:
         if not session_id:
             session_id = self._get_session_id(request)
 
-        MAX_CONTENT_LENGTH = 10000
-        if len(text_content) > MAX_CONTENT_LENGTH:
-            text_content = text_content[:MAX_CONTENT_LENGTH] + "... (truncated)"
+        max_chars = page_limits.CONTENT_MAX_CHARS
+        if len(text_content) > max_chars:
+            text_content = text_content[:max_chars] + "... (truncated)"
 
         self.context_manager.add_fetched_context(
             session_id=session_id,

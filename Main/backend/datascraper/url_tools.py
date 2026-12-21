@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from agents import function_tool
 
-from datascraper import ssrf_guard
+from datascraper import page_limits, ssrf_guard
 from datascraper.models_config import UTILITY_MODEL
 
 logger = logging.getLogger(__name__)
@@ -363,9 +363,14 @@ def _scrape_url_impl(url: str) -> str:
         else:
             return json.dumps({"error": f"Failed to scrape {url}: {str(e)}", "url": url})
 
-    if len(text) > 4000:
+    if len(text) > page_limits.COMPRESS_MIN_CHARS:
         logger.info(f"Compressing content for {url} (Length: {len(text)})")
         text = _smart_compress(text, url)
+
+    # With a raised compression threshold, an uncompressed page can exceed the
+    # context cap; the tool result goes straight to the agent, so cut it here.
+    if len(text) > page_limits.CONTENT_MAX_CHARS:
+        text = text[:page_limits.CONTENT_MAX_CHARS] + "... (truncated)"
 
     return json.dumps({
         "url": url,
