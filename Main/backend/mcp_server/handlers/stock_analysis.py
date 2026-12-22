@@ -14,6 +14,10 @@ from mcp_server.executor import run_in_executor
 
 logger = logging.getLogger(__name__)
 
+# Yahoo returns every rating change on record: 956 for MSFT, about 258,000
+# characters, more than a 65,536-token model can take in one reply.
+MAX_RATING_CHANGES = 100
+
 
 class GetStockAnalysisHandler(ToolHandler):
     """Handler for get_stock_analysis tool."""
@@ -38,6 +42,17 @@ class GetStockAnalysisHandler(ToolHandler):
             return df
         return {}
 
+    @staticmethod
+    def _newest_rating_changes(df):
+        """The latest rating changes, one record each, and how many exist."""
+        if df is None or df.empty:
+            return {}
+        newest = df.sort_index(ascending=False).head(MAX_RATING_CHANGES).reset_index()
+        return {
+            "total_on_record": len(df),
+            "newest_first": newest.to_dict(orient="records"),
+        }
+
     async def execute(self, ctx: ToolContext) -> List[types.TextContent]:
         """Execute get_stock_analysis tool.
 
@@ -60,7 +75,7 @@ class GetStockAnalysisHandler(ToolHandler):
         analysis = {
             "recommendations": self._safe_dict(recommendations),
             "recommendations_summary": self._safe_dict(recommendations_summary),
-            "upgrades_downgrades": self._safe_dict(upgrades_downgrades),
+            "upgrades_downgrades": self._newest_rating_changes(upgrades_downgrades),
             "analyst_price_targets": self._safe_dict(price_targets),
         }
 
