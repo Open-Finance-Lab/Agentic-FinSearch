@@ -46,7 +46,9 @@ class GetStockInfoHandler(ToolHandler):
         'longName', 'symbol', 'currentPrice', 'marketCap', 'trailingPE',
         'forwardPE', 'dividendYield', 'fiftyTwoWeekHigh', 'fiftyTwoWeekLow',
         'averageVolume', 'sector', 'industry', 'longBusinessSummary',
-        # Real-time market data (essential for daily change, range, turnover)
+        # Real-time market data (essential for daily change, range, turnover).
+        # Futures, currencies and crypto have no currentPrice, only this one.
+        'regularMarketPrice',
         'regularMarketDayHigh', 'regularMarketDayLow', 'regularMarketOpen',
         'regularMarketVolume', 'regularMarketPreviousClose',
         'regularMarketChangePercent', 'sharesOutstanding',
