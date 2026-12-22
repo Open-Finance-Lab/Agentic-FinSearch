@@ -12,7 +12,7 @@
       "command": "python",
       "args": [
         "-m",
-        "sec_edgar_mcp.server"
+        "mcp_server.sec_edgar_server"
       ],
       "env": {
         "SEC_EDGAR_USER_AGENT": "${SEC_EDGAR_USER_AGENT}",
