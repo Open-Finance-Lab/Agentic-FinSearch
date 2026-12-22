@@ -50,3 +50,16 @@ def _hermetic_fingpt_api_key(monkeypatch):
     together (LIFO) at teardown, the per-test setenv wins within the test.
     """
     monkeypatch.delenv("FINGPT_API_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_ssrf_dev_allow(monkeypatch):
+    """Keep every test hermetic with respect to SSRF_DEV_ALLOW_NETS.
+
+    The same load_dotenv path applies: a developer behind a fake-IP proxy sets
+    SSRF_DEV_ALLOW_NETS with DJANGO_DEBUG=True (the .env.example default), and
+    without this the guard would let 198.18.0.0/15 through in every test,
+    failing the SSRF and egress-firewall parity suites. Tests that exercise the
+    allowance set it explicitly via monkeypatch.setenv.
+    """
+    monkeypatch.delenv("SSRF_DEV_ALLOW_NETS", raising=False)
