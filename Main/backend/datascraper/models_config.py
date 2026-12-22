@@ -2,6 +2,8 @@
 Model configuration for FinGPT backend.
 Central configuration for all supported LLM models.
 """
+import os
+from collections.abc import Mapping
 
 MODELS_CONFIG = {
     "FinGPT-Light": {
@@ -52,6 +54,35 @@ MODELS_CONFIG = {
 
 
 }
+
+
+def self_hosted_models(env: Mapping[str, str]) -> dict:
+    """The self-hosted Granite entry, or {} when GRANITE_BASE_URL is unset.
+
+    The server speaks the OpenAI chat-completions API (e.g. vLLM). Without an
+    address the model is neither listed nor selectable.
+    """
+    base_url = env.get("GRANITE_BASE_URL", "").strip()
+    if not base_url:
+        return {}
+    return {
+        "Granite": {
+            "provider": "self_hosted",
+            "model_name": env.get("GRANITE_MODEL_NAME", "").strip() or "ibm-granite/granite-4.1-30b",
+            "base_url": base_url,
+            "temperature": 0.0,
+            "supports_mcp": True,
+            "supports_advanced": False,
+            "max_tokens": 131072,
+            "streaming": True,
+            # traces upload to OpenAI; prompts to our own server stay there
+            "tracing": False,
+            "description": "Self-hosted Granite"
+        }
+    }
+
+
+MODELS_CONFIG.update(self_hosted_models(os.environ))
 
 # Fallback when a client omits `models`; must be a MODELS_CONFIG key.
 DEFAULT_MODEL = "FinGPT"

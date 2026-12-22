@@ -155,6 +155,18 @@ async def create_fin_agent(model: str = DEFAULT_MODEL,
         else:
             logging.error("GOOGLE_API_KEY not set but Google model requested")
             raise ValueError("GOOGLE_API_KEY environment variable is required for Google models")
+    elif model_config and model_config.get("provider") == "self_hosted":
+        # The key is always explicit: left out, the client would fall back to
+        # OPENAI_API_KEY and send it to this server. "EMPTY" is vLLM's
+        # convention for a server started without a key.
+        model_obj = OpenAIChatCompletionsModel(
+            model=actual_model,
+            openai_client=AsyncOpenAI(
+                api_key=os.getenv("GRANITE_API_KEY") or "EMPTY",
+                base_url=model_config["base_url"],
+            ),
+        )
+        logging.info(f"Using self-hosted server for {actual_model}")
 
     tools: List = []
 
@@ -311,6 +323,9 @@ async def create_fin_agent(model: str = DEFAULT_MODEL,
                 and "reasoning_effort" in model_config
                 and model_config.get("provider") == "openai"):
             model_settings_kwargs["reasoning"] = Reasoning(effort=model_config["reasoning_effort"])
+
+        if model_config and "temperature" in model_config:
+            model_settings_kwargs["temperature"] = model_config["temperature"]
 
         # Disable parallel tool calls for Gemini — its streaming format causes
         # the SDK to concatenate multiple tool-call arguments into malformed JSON.
