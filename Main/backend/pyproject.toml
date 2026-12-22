@@ -87,6 +87,11 @@ override-dependencies = [
     # ALLOWED_STYLES in its no-css-sanitizer fallback path), breaking the docs build.
     "bleach[css]>=6.4.0",      # GHSA: formaction URI bypass + Unicode scheme sanitization gap
     "starlette>=1.3.1",        # GHSA: form-limit DoS, UNC SSRF, host poisoning, getattr dispatch (via mcp)
+    # 6.7.0 is the first edgartools without orjson, which has no patched release; the
+    # floor keeps orjson out. <7: sec-edgar-mcp 1.0.8 only asks for >=4.4.0, so a new
+    # major must be checked against its tools by hand. mcp_server/sec_edgar_server.py
+    # bridges the edgartools 6 API changes.
+    "edgartools>=6.7.0,<7",    # GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86 (via sec-edgar-mcp)
     "mistune>=3.3.4",          # GHSA: quadratic-time DoS in parse_link_text/parse_link_href/image precedence_scan (Dependabot #183, #311, #312; via nbconvert)
 ]
 
