@@ -139,6 +139,74 @@ _EXTRA_BLOCKED_NETS = (
 )
 
 
+def _debug_enabled() -> bool:
+    """Whether Django runs with DEBUG on. False when Django is not configured or
+    cannot be read: the development allowance fails closed."""
+    try:
+        from django.conf import settings
+        return bool(settings.configured and settings.DEBUG)
+    except Exception:
+        return False
+
+
+# The only space SSRF_DEV_ALLOW_NETS may open: RFC 2544's benchmarking block, which
+# Clash, sing-box and Surge all use for fake-IP answers. No real host lives there,
+# so letting it through cannot expose a LAN, container, VPN or cloud address. A
+# range reaching outside it (10.0.0.0/8, 0.0.0.0/0, a ULA prefix, any IPv6) would
+# switch off is_private / is_reserved / _EXTRA_BLOCKED_NETS for real hosts, so the
+# whole value is refused instead.
+_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+
+_warned_dev_nets: set = set()
+
+
+def _dev_allowed_nets() -> tuple:
+    """Ranges named in SSRF_DEV_ALLOW_NETS (comma-separated CIDRs), honoured only
+    while Django's DEBUG is on.
+
+    For development behind a proxy that answers every DNS lookup with a
+    placeholder address and maps it back to the real host on connect (the
+    "fake-IP" mode of Clash, sing-box and Surge; default range 198.18.0.0/15).
+    On such a machine the guard refuses every host. Production runs with DEBUG
+    off (settings_prod), so a value set there does nothing, and the egress
+    firewall drops these ranges regardless.
+
+    Every entry must be an IPv4 range inside ``_FAKE_IP_NET``. One malformed or
+    out-of-bounds entry voids the whole value and logs an error once.
+
+    What the allowance costs: with it on, every hostname resolves to a
+    placeholder and the proxy connects to the real address out of the guard's
+    sight, so **the guard no longer checks where hostnames really go** on that
+    machine. A name whose DNS points at 127.0.0.1, a LAN host or 169.254.169.254
+    is fetched. Only IP-literal URLs and hosts the proxy leaves out of fake-IP
+    (its ``fake-ip-filter``) are still checked against real addresses. Use it
+    only on a development machine with nothing reachable you would mind an
+    agent-driven fetch reading."""
+    raw = os.getenv("SSRF_DEV_ALLOW_NETS", "").strip()
+    if not raw or not _debug_enabled():
+        return ()
+    try:
+        nets = tuple(
+            ipaddress.ip_network(part.strip()) for part in raw.split(",") if part.strip()
+        )
+        for net in nets:
+            if net.version != _FAKE_IP_NET.version or not net.subnet_of(_FAKE_IP_NET):
+                raise ValueError(f"{net} is outside {_FAKE_IP_NET}, the only range it may open")
+    except ValueError as exc:
+        if raw not in _warned_dev_nets:
+            _warned_dev_nets.add(raw)
+            logger.error("[SSRF] SSRF_DEV_ALLOW_NETS ignored, invalid value %r: %s", raw, exc)
+        return ()
+    if raw not in _warned_dev_nets:
+        _warned_dev_nets.add(raw)
+        logger.warning(
+            "[SSRF] DEVELOPMENT ALLOWANCE ACTIVE: the fetch guard lets %s through "
+            "(SSRF_DEV_ALLOW_NETS with DEBUG on). Hostnames are no longer checked "
+            "against their real address. Never use this in production.", raw,
+        )
+    return nets
+
+
 def _normalize_ip(ip_str: str) -> str:
     """Collapse an IPv4-mapped IPv6 address (``::ffff:a.b.c.d``) to its bare IPv4
     form before classification, so a private IPv4 cannot be smuggled past the
@@ -156,18 +224,24 @@ def _is_blocked_ip(ip_str: str) -> bool:
     (incl. 169.254.169.254 cloud metadata), multicast, reserved, the
     unspecified address, or the ranges the ipaddress properties don't cover
     (``_EXTRA_BLOCKED_NETS``: CGNAT + the 192.0.0.0/24 anycast carve-outs).
-    An unparseable value is treated as blocked."""
+    An unparseable value is treated as blocked.
+
+    Development exception: an address inside a range named by
+    :func:`_dev_allowed_nets` (always within 198.18.0.0/15) is let through. The
+    loopback / link-local / multicast / unspecified check runs first as defence
+    in depth. Note that this judges the address the guard sees; behind a fake-IP
+    proxy that is the placeholder, not the host the proxy actually reaches."""
     try:
         ip = ipaddress.ip_address(_normalize_ip(ip_str))
     except ValueError:
         return True
+    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        return True
+    if any(ip.version == net.version and ip in net for net in _dev_allowed_nets()):
+        return False
     return (
         ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
         or ip.is_reserved
-        or ip.is_unspecified
         or any(ip in net for net in _EXTRA_BLOCKED_NETS)
     )
 
