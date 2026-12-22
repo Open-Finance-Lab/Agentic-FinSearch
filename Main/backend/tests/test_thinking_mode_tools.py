@@ -38,12 +38,11 @@ def test_non_streaming_path_attaches_real_data_tools():
     fake_result.final_output = "ok"
     fake_result.raw_responses = []
 
-    async def fake_runner_run(agent, prompt, max_turns=30):
+    async def fake_runner_run(agent, prompt, max_turns=30, run_config=None):
         return fake_result
 
     with patch("mcp_client.agent.create_fin_agent", fake_create_fin_agent), \
          patch("agents.Runner.run", side_effect=fake_runner_run), \
-         patch("agents.set_tracing_disabled"), \
          patch.object(ds, "_extract_tool_sources_from_result", return_value=[]):
         _run_async(
             ds._create_agent_response_async(

@@ -4,6 +4,7 @@ import logging
 import asyncio
 import functools
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any, Dict, Optional, Tuple, List
 
 import requests
@@ -24,6 +25,7 @@ from .models_config import (
     validate_model_support
 )
 from .preferred_links_manager import get_manager
+from .self_hosted import self_hosted_client
 from .openai_search import (
     create_responses_api_search,
     format_sources_for_frontend,
@@ -222,6 +224,40 @@ async def _consume_direct_stream(regular_stream, state: dict, as_tuple: bool = F
             yield (chunk, []) if as_tuple else chunk
     finally:
         state["final_output"] = aggregated
+
+
+def _answers_research_itself(model_config: dict | None) -> bool:
+    """Whether research mode must use the model's own agent.
+
+    Web research runs on OpenAI and swaps in an OpenAI model for any other
+    (_prepare_advanced_search_inputs). A model with `supports_advanced: False`
+    must not have its prompts sent there.
+    """
+    return model_config is not None and not model_config.get("supports_advanced", False)
+
+
+async def _as_research_stream(agent_stream: AsyncIterator[str]):
+    """An agent stream in the research shape, (chunk, sources), with no web sources."""
+    async with aclosing(agent_stream) as chunks:
+        async for chunk in chunks:
+            yield chunk, []
+
+
+def _agent_run_config(model_config: dict | None):
+    """Per-run tracing setting: AGENT_TRACING, else the model's `tracing`, else on.
+
+    Set per run because the SDK's own switch is process-wide, so a concurrent
+    request for another model could turn tracing back on. Traces upload to
+    OpenAI, so AGENT_TRACING does not apply to a self-hosted model.
+    """
+    from agents import RunConfig
+
+    config = model_config or {}
+    enabled = config.get("tracing", True)
+    override = os.getenv("AGENT_TRACING")
+    if override is not None and config.get("provider") != "self_hosted":
+        enabled = override.lower() in ("true", "1")
+    return RunConfig(tracing_disabled=not enabled)
 
 
 SYSTEM_PREFIX = "[SYSTEM MESSAGE]: "
@@ -655,7 +691,10 @@ def create_response(
             return _create_buffet_response_stream(model_config, msgs)
         return _create_buffet_response_sync(model_config, msgs)
 
-    client = clients.get(provider)
+    if provider == "self_hosted":
+        client = self_hosted_client(OpenAI, model_config["base_url"])
+    else:
+        client = clients.get(provider)
     if not client:
         raise ValueError(f"No client available for provider: {provider}. Please check API key configuration.")
 
@@ -685,6 +724,8 @@ def _create_response_sync(client, provider: str, model_name: str, model_config: 
         kwargs = {}
         if provider == "deepseek" and "recommended_temperature" in model_config:
             kwargs["temperature"] = model_config["recommended_temperature"]
+        if "temperature" in model_config:
+            kwargs["temperature"] = model_config["temperature"]
         if "reasoning_effort" in model_config and provider == "openai":
             kwargs["reasoning_effort"] = model_config["reasoning_effort"]
 
@@ -717,6 +758,8 @@ def _create_response_stream(client, provider: str, model_name: str, model_config
         kwargs = {}
         if provider == "deepseek" and "recommended_temperature" in model_config:
             kwargs["temperature"] = model_config["recommended_temperature"]
+        if "temperature" in model_config:
+            kwargs["temperature"] = model_config["temperature"]
         if "reasoning_effort" in model_config and provider == "openai":
             kwargs["reasoning_effort"] = model_config["reasoning_effort"]
 
@@ -850,6 +893,16 @@ def create_advanced_response(
         response = create_response(user_input, message_list, model)
         qt.complete(response)
         return response, []
+
+    if _answers_research_itself(model_config):
+        logging.info(f"[RESEARCH] {model} does not support web research; using its own agent")
+        agent_args = dict(user_input=user_input, message_list=message_list, model=model,
+                          user_timezone=user_timezone, user_time=user_time)
+        if stream:
+            agent_stream, _state = create_agent_response_stream(**agent_args)
+            return _as_research_stream(agent_stream)
+        response, _tool_sources = create_agent_response(**agent_args)
+        return response, []  # No web sources
 
     # --- MCP-first routing for numerical financial queries ---
     # For non-streaming requests, try MCP tools first if the query is numerical.
@@ -1016,6 +1069,14 @@ def create_advanced_response_streaming(
             "used_sources": []
         }
         return _consume_direct_stream(regular_stream, direct_state, as_tuple=True), direct_state
+
+    if _answers_research_itself(model_config):
+        logging.info(f"[RESEARCH STREAM] {model} does not support web research; using its own agent")
+        agent_stream, agent_state = create_agent_response_stream(
+            user_input=user_input, message_list=message_list, model=model,
+            user_timezone=user_timezone, user_time=user_time)
+        agent_state.update(used_urls=[], used_sources=[])
+        return _as_research_stream(agent_stream), agent_state
 
     # --- MCP-first routing for numerical financial queries (streaming path) ---
     if _is_numerical_financial_query(user_input):
@@ -1212,17 +1273,8 @@ async def _create_agent_response_async(
     Single path used by both API and frontend for thinking-mode sync requests.
     """
     from mcp_client.agent import create_fin_agent
-    from agents import Runner, set_tracing_disabled
+    from agents import Runner
     from planner.skills._catalog import READ_ONLY_DATA_TOOLS
-
-    # Respect per-model tracing config (env override > model config > default True)
-    _model_config = get_model_config(model)
-    env_tracing = os.getenv("AGENT_TRACING")
-    if env_tracing is not None:
-        tracing_enabled = env_tracing.lower() in ("true", "1")
-    else:
-        tracing_enabled = _model_config.get("tracing", True) if _model_config else True
-    set_tracing_disabled(not tracing_enabled)
 
     context = ""
     extracted_system_prompt = None
@@ -1287,7 +1339,10 @@ async def _create_agent_response_async(
             },
         )
 
-        result = await Runner.run(agent, full_prompt, max_turns=30)
+        result = await Runner.run(
+            agent, full_prompt, max_turns=30,
+            run_config=_agent_run_config(get_model_config(model)),
+        )
 
         final_output = result.final_output if hasattr(result, "final_output") else None
         if final_output is None:
@@ -1523,32 +1578,25 @@ def create_agent_response_stream(
                         },
                     )
 
-                    # Resolve streaming & tracing: .env override > model config > default (true)
+                    # Resolve streaming: .env override > model config > default (true)
                     env_streaming = os.getenv("AGENT_STREAMING")
                     if env_streaming is not None:
                         use_streaming = env_streaming.lower() in ("true", "1")
                     else:
                         use_streaming = model_config.get("streaming", True) if model_config else True
 
-                    env_tracing = os.getenv("AGENT_TRACING")
-                    if env_tracing is not None:
-                        tracing_enabled = env_tracing.lower() in ("true", "1")
-                    else:
-                        tracing_enabled = model_config.get("tracing", True) if model_config else True
-
-                    from agents import set_tracing_disabled
-                    set_tracing_disabled(not tracing_enabled)
+                    run_config = _agent_run_config(model_config)
 
                     if not use_streaming:
                         logging.info(f"[AGENT STREAM] Non-streaming mode for {model}")
-                        result = await Runner.run(agent, current_full_prompt, max_turns=MAX_AGENT_TURNS)
+                        result = await Runner.run(agent, current_full_prompt, max_turns=MAX_AGENT_TURNS, run_config=run_config)
                         final_text = result.final_output if isinstance(result.final_output, str) else str(result.final_output)
                         if final_text:
                             yield final_text
                             has_yielded = True
                             aggregated_chunks.append(final_text)
                     else:
-                        result = Runner.run_streamed(agent, current_full_prompt, max_turns=MAX_AGENT_TURNS)
+                        result = Runner.run_streamed(agent, current_full_prompt, max_turns=MAX_AGENT_TURNS, run_config=run_config)
 
                         async for event in result.stream_events():
                             event_type = getattr(event, "type", "")

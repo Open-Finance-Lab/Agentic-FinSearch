@@ -18,6 +18,7 @@ load_dotenv(backend_dir / '.env')
 import sys
 sys.path.insert(0, str(backend_dir))
 from datascraper.models_config import DEFAULT_MODEL, get_model_config
+from datascraper.self_hosted import self_hosted_client
 
 from datascraper.url_tools import get_url_tools
 from datascraper.playwright_tools import get_playwright_tools
@@ -156,15 +157,9 @@ async def create_fin_agent(model: str = DEFAULT_MODEL,
             logging.error("GOOGLE_API_KEY not set but Google model requested")
             raise ValueError("GOOGLE_API_KEY environment variable is required for Google models")
     elif model_config and model_config.get("provider") == "self_hosted":
-        # The key is always explicit: left out, the client would fall back to
-        # OPENAI_API_KEY and send it to this server. "EMPTY" is vLLM's
-        # convention for a server started without a key.
         model_obj = OpenAIChatCompletionsModel(
             model=actual_model,
-            openai_client=AsyncOpenAI(
-                api_key=os.getenv("GRANITE_API_KEY") or "EMPTY",
-                base_url=model_config["base_url"],
-            ),
+            openai_client=self_hosted_client(AsyncOpenAI, model_config["base_url"]),
         )
         logging.info(f"Using self-hosted server for {actual_model}")
 
