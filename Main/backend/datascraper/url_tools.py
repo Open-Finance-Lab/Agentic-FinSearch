@@ -511,7 +511,8 @@ def scrape_url(url: str) -> str:
     dedicated 'yahoo-finance' MCP tools (get_stock_info, get_stock_history,
     get_stock_financials, get_stock_analysis, get_stock_news) instead of 
     this tool. Only use scraping as a fallback when MCP tools cannot 
-    provide the needed data.
+    provide the needed data. The exception is the full text of one news story,
+    such as a link from get_stock_news: open it with this tool.
 
     Args:
         url: The URL to scrape
@@ -524,7 +525,9 @@ def scrape_url(url: str) -> str:
         result_json = _scrape_url_impl(url)
         try:
             result = json.loads(result_json)
-            if "content" in result:
+            # Yahoo's stories end in .html, its data pages don't. No API has a story's
+            # full text, so reading one here is not a failed API call.
+            if "content" in result and not urlparse(url).path.endswith(".html"):
                 hint = (
                     "\n\n[FALLBACK MODE]: This data was obtained by scraping the Yahoo Finance webpage. "
                     "When presenting this data to the user, you MUST disclose that you could not "
