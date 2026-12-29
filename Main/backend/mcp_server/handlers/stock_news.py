@@ -20,18 +20,25 @@ def _slim(item):
     unchanged, so a format change does not read as "no news"."""
     try:
         content = item["content"]
+        # yfinance keeps the key and sets None when Yahoo sends no headline.
+        if not content["title"]:
+            return item
+        finance = content.get("finance") or {}
         story = {
             "title": content["title"],
-            "summary": content.get("summary"),
+            # A link to an outside page (OUTLINK) has only a description.
+            "summary": content.get("summary") or content.get("description"),
             "published": content.get("pubDate"),
             "publisher": (content.get("provider") or {}).get("displayName"),
+            # Many headlines never name the company that was asked about.
+            "tickers": ", ".join(t["symbol"] for t in finance.get("stockTickers") or []),
             # Yahoo's own copy first: many publishers' sites refuse automated readers.
             "url": (content.get("clickThroughUrl") or {}).get("url")
                    or (content.get("canonicalUrl") or {}).get("url"),
         }
         if content.get("contentType") not in (None, "STORY"):
             story["type"] = content["contentType"]
-        if ((content.get("finance") or {}).get("premiumFinance") or {}).get("isPremiumNews"):
+        if (finance.get("premiumFinance") or {}).get("isPremiumNews"):
             story["premium"] = True
     except (AttributeError, KeyError, TypeError):
         return item
