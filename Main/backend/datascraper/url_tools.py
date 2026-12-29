@@ -6,6 +6,7 @@ With smart compression using the OpenAI utility model (models_config.UTILITY_MOD
 import json
 import logging
 import requests
+import html
 import os
 import re
 from datetime import datetime, timezone
@@ -305,31 +306,39 @@ def _is_yahoo_finance(url: str) -> bool:
     return host == "finance.yahoo.com" or host.endswith(".finance.yahoo.com")
 
 
-def _news_articles(node):
-    """Yield every schema.org news article in a parsed JSON-LD value."""
-    if isinstance(node, list):
-        for item in node:
-            yield from _news_articles(item)
-    elif isinstance(node, dict):
-        types = node.get("@type")
-        types = types if isinstance(types, list) else [types]
-        if any(isinstance(t, str) and t.endswith("NewsArticle") for t in types):
-            yield node
-        yield from _news_articles(node.get("@graph"))
+def _ld_nodes(value):
+    """Yield every node of a parsed JSON-LD value, wherever the site puts them."""
+    if isinstance(value, list):
+        for item in value:
+            yield from _ld_nodes(item)
+    elif isinstance(value, dict):
+        yield value
+        yield from _ld_nodes(value.get("@graph"))
+
+
+def _is_news_article(node) -> bool:
+    types = node.get("@type")
+    types = types if isinstance(types, list) else [types]
+    return any(isinstance(t, str) and t.endswith("NewsArticle") for t in types)
 
 
 def _one_line(value) -> str:
     """Page-supplied metadata as one short line, so it cannot add lines of its own."""
     if not isinstance(value, str):
         return ""
-    # JSON can carry half an emoji, which no model API can encode.
-    return " ".join(value.encode("utf-8", "ignore").decode().split())[:300]
+    # WordPress sites HTML-escape it. JSON can carry half an emoji, which no model API can encode.
+    return " ".join(html.unescape(value).encode("utf-8", "ignore").decode().split())[:300]
 
 
-def _names(value) -> str:
-    """The name(s) in a schema.org Person/Organization, a list of them, or a string."""
-    items = value if isinstance(value, list) else [value]
-    names = [_one_line(i.get("name") if isinstance(i, dict) else i) for i in items]
+def _names(value, named) -> str:
+    """The name(s) in a schema.org Person/Organization, a list of them, or a string.
+    Many sites give only an "@id" here; `named` maps those to the nodes with the names."""
+    names = []
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, dict):
+            ref = item.get("@id")
+            item = item.get("name") or (named.get(ref) if isinstance(ref, str) else None)
+        names.append(_one_line(item))
     return _one_line(", ".join(n for n in names if n))
 
 
@@ -344,34 +353,47 @@ def _utc(value) -> str:
         return ""
 
 
-def _article_header(soup) -> str:
-    """Headline, publisher, author and UTC publish time of a news article, from the
-    page's JSON-LD; "" for any other page. Read it before <script> tags are dropped."""
-    articles = {}
+def _article_fields(soup, url: str) -> dict:
+    """What a news article's JSON-LD says about it: headline, publisher, author, UTC
+    times; {} for any other page. Read it before <script> tags are dropped. `url` is
+    the page that answered, after redirects."""
+    nodes = []
     for tag in soup.find_all("script", type="application/ld+json"):
         try:
-            found = list(_news_articles(json.loads(tag.get_text(), strict=False)))
+            nodes += list(_ld_nodes(json.loads(tag.get_text(), strict=False)))
         except (ValueError, RecursionError):
             continue
-        for article in found:
-            headline = _one_line(article.get("headline"))
-            if headline:
-                articles.setdefault(headline, article)
+    articles = {}
+    for node in nodes:
+        headline = _one_line(node.get("headline")) if _is_news_article(node) else ""
+        if headline:
+            articles.setdefault(headline, node)
     if len(articles) != 1:  # none, or a section page listing several stories
-        return ""
+        return {}
     (headline, article), = articles.items()
+    named = {n["@id"]: n["name"] for n in nodes if isinstance(n.get("@id"), str) and n.get("name")}
 
     # On a syndicated story Yahoo is the publisher and the newsroom is the provider.
-    publisher, source = _names(article.get("publisher")), _names(article.get("provider"))
+    publisher, source = _names(article.get("publisher"), named), _names(article.get("provider"), named)
     if source:
         same = re.sub(r"\W", "", source).lower() == re.sub(r"\W", "", publisher).lower()
         publisher = source if same or not publisher else f"{source} (via {publisher})"
+    # Any site can write "Reuters" in metadata its visitors never see, so say who claims it.
+    if publisher and not _is_yahoo_finance(url):
+        publisher += f" (as stated by {(urlparse(url).hostname or '').removeprefix('www.')})"
 
-    fields = [("Headline", headline), ("Publisher", publisher),
-              ("Author", _names(article.get("author"))), ("Published", _utc(article.get("datePublished")))]
-    if str(article.get("isAccessibleForFree")).lower() == "false":
-        fields.append(("Access", "for subscribers only; the text below may be partial"))
-    return "\n".join(f"{label}: {value}" for label, value in fields if value)
+    published, updated = _utc(article.get("datePublished")), _utc(article.get("dateModified"))
+    fields = {
+        "Headline": headline,
+        "Publisher": publisher,
+        "Author": _names(article.get("author"), named),
+        "Published": published,
+        # A live blog can be days newer than its publish time. Both are ISO, so they sort as text.
+        "Updated": updated if updated > published else "",
+        "Access": "for subscribers only; the text below may be partial"
+                  if str(article.get("isAccessibleForFree")).lower() == "false" else "",
+    }
+    return {label: value for label, value in fields.items() if value}
 
 
 def _scrape_url_impl(url: str) -> str:
@@ -389,7 +411,7 @@ def _scrape_url_impl(url: str) -> str:
         return json.dumps({"error": "URL refused by security policy", "url": url})
 
     text = ""
-    header = ""
+    fields = {}
     used_method = "requests"
 
     try:
@@ -397,7 +419,7 @@ def _scrape_url_impl(url: str) -> str:
         response.raise_for_status()
 
         soup = BeautifulSoup(response.text, 'html.parser')
-        header = _article_header(soup)
+        fields = _article_fields(soup, response.url)
 
         for tag in soup(['script', 'style', 'noscript', 'iframe', 'svg', 'header', 'footer', 'nav', 'aside']):
             tag.decompose()
@@ -410,10 +432,17 @@ def _scrape_url_impl(url: str) -> str:
             el.decompose()
 
         # Yahoo wraps an article in a local-time date, tickers and footer links; its
-        # own body element holds the story alone.
-        yahoo_body = soup.select_one('[data-testid="article-body"]') if _is_yahoo_finance(url) else None
-        article_text = yahoo_body.get_text(separator='\n', strip=True) if yahoo_body else ""
-        has_yahoo_body = bool(article_text)
+        # own body element holds the story alone. Take that only when the header already
+        # gives the date, and only when it holds a story, not a "Loading..." placeholder.
+        # A subscriber story can be shorter than any limit and still be all there is.
+        article_text = ""
+        short_story = False
+        if _is_yahoo_finance(url) and "Published" in fields:
+            tag = soup.select_one('[data-testid="article-body"]')
+            candidate = tag.get_text(separator='\n', strip=True) if tag else ""
+            short_story = bool(candidate) and "Access" in fields
+            if short_story or len(candidate) > 200:
+                article_text = candidate
 
         # Prefer article/main content over full body
         for sel in ['article', 'main', '[role="main"]', '.caas-body', '.article-body']:
@@ -428,9 +457,7 @@ def _scrape_url_impl(url: str) -> str:
 
         text = _clean_text(article_text if article_text else soup.get_text(separator='\n', strip=True))
 
-        # A premium Yahoo story can be shorter than 500 characters and still be complete.
-        is_suspicious = not has_yahoo_body and (
-            len(text) < 500 or "javascript" in text.lower() or "enable js" in text.lower())
+        is_suspicious = (len(text) < 500 and not short_story) or "javascript" in text.lower() or "enable js" in text.lower()
 
         if is_suspicious:
             logger.info(f"Content suspicious (len={len(text)}), attempting Playwright fallback for {url}")
@@ -456,7 +483,8 @@ def _scrape_url_impl(url: str) -> str:
         text = _smart_compress(text, url)
 
     # After compression, so the model cannot reword it; before the cap, so it is counted.
-    if header:
+    if fields:
+        header = "\n".join(f"{label}: {value}" for label, value in fields.items())
         text = f"{header}\n\n{text}"
 
     # With a raised compression threshold, an uncompressed page can exceed the
