@@ -6,24 +6,23 @@ from types import SimpleNamespace
 
 import pytest
 
+from mcp_server import yahoo_finance_server
 from mcp_server.handlers import stock_news
 from mcp_server.handlers.base import ToolContext
 
-# One yfinance 1.8.0 item, every field as Yahoo sends it (2026-12-29).
+# One item in the shape yfinance 1.8.0 returns (2026-12-29).
 ITEM = {
     "id": "5f0c", "content": {
         "id": "5f0c", "contentType": "STORY", "title": "AI App Barred by Apple", "description": "",
         "summary": "The app's maker reached a $1 billion valuation.",
         "pubDate": "2026-12-29T01:26:23Z", "displayTime": "2026-12-29T03:00:00Z",
-        "isHosted": True, "bypassModal": False, "previewUrl": None,
-        "thumbnail": {"originalUrl": "https://s.yimg.com/a.jpg", "resolutions": [{"url": "https://s.yimg.com/b.jpg"}]},
+        "isHosted": True, "previewUrl": None,
+        "thumbnail": {"originalUrl": "https://s.yimg.com/a.jpg", "originalWidth": 1200, "originalHeight": 800,
+                      "resolutions": [{"url": "https://s.yimg.com/b.jpg", "width": 170, "height": 128, "tag": "170x128"}]},
         "provider": {"displayName": "Bloomberg", "url": "https://www.bloomberg.com/"},
-        "canonicalUrl": {"url": "https://www.bloomberg.com/news/a", "site": "finance", "region": "US", "lang": "en-US"},
-        "clickThroughUrl": {"url": "https://finance.yahoo.com/a.html", "site": "finance", "region": "US", "lang": "en-US"},
-        "metadata": {"editorsPick": False},
-        "finance": {"stockTickers": [{"symbol": "AAPL"}],
-                    "premiumFinance": {"isPremiumNews": False, "isPremiumFreeNews": False}},
-        "storyline": None,
+        "canonicalUrl": {"url": "https://www.bloomberg.com/news/a"},
+        "clickThroughUrl": {"url": "https://finance.yahoo.com/a.html"},
+        "finance": {"premiumFinance": {"isPremiumNews": False}, "stockTickers": [{"symbol": "AAPL"}]},
     },
 }
 SLIM = {
@@ -62,7 +61,7 @@ def test_without_a_yahoo_copy_the_link_is_the_publishers(monkeypatch, click):
 
 
 def test_videos_and_premium_stories_are_marked(monkeypatch):
-    premium = {**ITEM["content"]["finance"], "premiumFinance": {"isPremiumNews": True, "isPremiumFreeNews": False}}
+    premium = {**ITEM["content"]["finance"], "premiumFinance": {"isPremiumNews": True}}
     video, paid = json.loads(_news(monkeypatch, [_item(contentType="VIDEO"), _item(finance=premium)]))
     assert video == {**SLIM, "type": "VIDEO"}
     assert paid == {**SLIM, "premium": True}
@@ -103,6 +102,34 @@ def test_an_item_in_an_unknown_shape_is_passed_through(monkeypatch, unknown):
     assert json.loads(_news(monkeypatch, [ITEM, unknown])) == [SLIM, unknown]
 
 
+def test_a_passed_through_item_is_logged(monkeypatch, caplog):
+    """Otherwise nobody learns that Yahoo changed its format."""
+    _news(monkeypatch, [ITEM, {"id": "1", "content": None}])
+    assert "1 of 2 news items" in caplog.text
+
+
+def test_known_items_log_nothing(monkeypatch, caplog):
+    _news(monkeypatch, [ITEM])
+    assert caplog.text == ""
+
+
+def test_stories_come_newest_first(monkeypatch):
+    """Yahoo's order is not always by date. What has no date goes last."""
+    dates = ["2026-12-28T22:50:00Z", None, "2026-12-29T10:13:00Z", "2026-12-28T21:16:00Z"]
+    stories = json.loads(_news(monkeypatch, ["text", *(_item(pubDate=d) for d in dates)]))
+    assert [s if s == "text" else s.get("published") for s in stories] == [
+        "2026-12-29T10:13:00Z", "2026-12-28T22:50:00Z", "2026-12-28T21:16:00Z", "text", None]
+
+
 @pytest.mark.parametrize("empty", [[], None])
-def test_no_news_is_still_reported_as_such(monkeypatch, empty):
-    assert _news(monkeypatch, empty) == "No recent news found for AAPL"
+def test_an_empty_feed_is_not_reported_as_no_news(monkeypatch, caplog, empty):
+    """yfinance returns an empty list when Yahoo's feed fails, too."""
+    text = _news(monkeypatch, empty)
+    assert "AAPL" in text and "feed may be unavailable" in text
+    assert "no stories" in caplog.text
+
+
+def test_the_tool_description_explains_the_premium_mark():
+    tools = asyncio.run(yahoo_finance_server.handle_list_tools())
+    (news,) = [t for t in tools if t.name == "get_stock_news"]
+    assert "premium" in news.description

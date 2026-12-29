@@ -84,7 +84,8 @@ async def handle_list_tools() -> List[types.Tool]:
         ),
         types.Tool(
             name="get_stock_news",
-            description="Get the latest news articles for a specific stock or market index.",
+            description="Get the latest news articles for a specific stock or market index, newest first. "
+                        "'premium' marks a subscriber-only story: its summary may be cut off.",
             inputSchema={
                 "type": "object",
                 "properties": {

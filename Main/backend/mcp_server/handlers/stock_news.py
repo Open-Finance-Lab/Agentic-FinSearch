@@ -45,6 +45,10 @@ def _slim(item):
     return {field: value for field, value in story.items() if value}
 
 
+def _published(story):
+    return str(story.get("published") or "") if isinstance(story, dict) else ""
+
+
 class GetStockNewsHandler(ToolHandler):
     """Handler for get_stock_news tool."""
 
@@ -60,13 +64,20 @@ class GetStockNewsHandler(ToolHandler):
         stock = await get_ticker(ctx.ticker)
         news = await run_in_executor(lambda: stock.news)
 
+        # yfinance returns an empty list when Yahoo's feed fails, too.
         if not news:
+            logger.warning(f"Yahoo returned no stories for {ctx.ticker}")
             return [types.TextContent(
                 type="text",
-                text=f"No recent news found for {ctx.ticker}"
+                text=f"Yahoo Finance returned no stories for {ctx.ticker}. "
+                     "There may be no recent news, or the feed may be unavailable."
             )]
 
-        return [types.TextContent(
-            type="text",
-            text=json.dumps([_slim(item) for item in news], indent=2)
-        )]
+        stories = [_slim(item) for item in news]
+        unknown = sum(story is item for story, item in zip(stories, news))
+        if unknown:
+            logger.warning(f"{unknown} of {len(news)} news items for {ctx.ticker} have an unknown shape")
+
+        # Yahoo's own order is not always by date.
+        stories.sort(key=_published, reverse=True)
+        return [types.TextContent(type="text", text=json.dumps(stories, indent=2))]
