@@ -539,9 +539,7 @@ class HostHeaderOnTheWireTests(SimpleTestCase):
                 hosts.append(self.headers.get_all("Host"))
                 if self.path == "/to/b.test":
                     self.send_response(302)
-                    self.send_header(
-                        "Location", f"http://b.test:{self.server.server_port}/"
-                    )
+                    self.send_header("Location", f"http://b.test:{self.server.server_port}/")
                 else:
                     self.send_response(200)
                 self.send_header("Content-Length", "0")
@@ -573,10 +571,12 @@ class HostHeaderOnTheWireTests(SimpleTestCase):
         self.assertEqual(self.hosts, [[f"site.test:{self.port}"]])
 
     def test_safe_get_redirect_sends_the_new_host(self):
-        safe_get(f"http://a.test:{self.port}/to/b.test")
+        response = safe_get(f"http://a.test:{self.port}/to/b.test")
         self.assertEqual(
             self.hosts, [[f"a.test:{self.port}"], [f"b.test:{self.port}"]]
         )
+        # The page reader names this host as the source of an article's metadata.
+        self.assertEqual(response.url, f"http://b.test:{self.port}/")
 
     def test_session_cache_sends_the_site_on_every_hop(self):
         cache = ssrf_guard._PinnedSessionCache()

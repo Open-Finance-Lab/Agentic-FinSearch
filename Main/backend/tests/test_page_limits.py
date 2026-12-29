@@ -48,7 +48,7 @@ def scrape(monkeypatch):
         monkeypatch.setattr(url_tools.ssrf_guard, "validate_fetch_url", lambda url: url)
         monkeypatch.setattr(
             url_tools.ssrf_guard, "safe_get",
-            lambda url, **kw: SimpleNamespace(text=html, raise_for_status=lambda: None),
+            lambda url, **kw: SimpleNamespace(text=html, url=url, raise_for_status=lambda: None),
         )
         monkeypatch.setattr(url_tools, "_smart_compress", _compress)
         result = json.loads(url_tools._scrape_url_impl("https://example.com/page"))
