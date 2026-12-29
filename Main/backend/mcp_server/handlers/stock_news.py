@@ -14,6 +14,30 @@ from mcp_server.executor import run_in_executor
 logger = logging.getLogger(__name__)
 
 
+def _slim(item):
+    """The fields of one news item the model needs. Yahoo sends about 2,000 characters
+    per story, mostly thumbnails and ids. An item in an unknown shape is returned
+    unchanged, so a format change does not read as "no news"."""
+    try:
+        content = item["content"]
+        story = {
+            "title": content["title"],
+            "summary": content.get("summary"),
+            "published": content.get("pubDate"),
+            "publisher": (content.get("provider") or {}).get("displayName"),
+            # Yahoo's own copy first: many publishers' sites refuse automated readers.
+            "url": (content.get("clickThroughUrl") or {}).get("url")
+                   or (content.get("canonicalUrl") or {}).get("url"),
+        }
+        if content.get("contentType") not in (None, "STORY"):
+            story["type"] = content["contentType"]
+        if ((content.get("finance") or {}).get("premiumFinance") or {}).get("isPremiumNews"):
+            story["premium"] = True
+    except (AttributeError, KeyError, TypeError):
+        return item
+    return {field: value for field, value in story.items() if value}
+
+
 class GetStockNewsHandler(ToolHandler):
     """Handler for get_stock_news tool."""
 
@@ -37,5 +61,5 @@ class GetStockNewsHandler(ToolHandler):
 
         return [types.TextContent(
             type="text",
-            text=json.dumps(news, indent=2)
+            text=json.dumps([_slim(item) for item in news], indent=2)
         )]
