@@ -93,6 +93,9 @@ override-dependencies = [
     # bridges the edgartools 6 API changes.
     "edgartools>=6.7.0,<7",    # GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86 (via sec-edgar-mcp)
     "mistune>=3.3.4",          # GHSA: quadratic-time DoS in parse_link_text/parse_link_href/image precedence_scan (Dependabot #183, #311, #312; via nbconvert)
+    # No Sphinx for Python 3.12 accepts a patched docutils yet (8.2.3 wants <0.22, 9.1.1
+    # <0.23). Check that the docs still build when moving either one.
+    "docutils>=0.23.1",        # GHSA-c3cf-rq9c-2hg9, GHSA-v94f-35v7-v735 (Dependabot #316, #317; via sphinx, rich-rst)
 ]
 
 [tool.pytest.ini_options]
