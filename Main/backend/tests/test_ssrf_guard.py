@@ -537,11 +537,10 @@ class HostHeaderOnTheWireTests(SimpleTestCase):
 
             def do_GET(self):
                 hosts.append(self.headers.get_all("Host"))
-                if self.path.startswith("/to/"):
+                if self.path == "/to/b.test":
                     self.send_response(302)
                     self.send_header(
-                        "Location",
-                        f"http://{self.path[4:]}:{self.server.server_port}/",
+                        "Location", f"http://b.test:{self.server.server_port}/"
                     )
                 else:
                     self.send_response(200)
