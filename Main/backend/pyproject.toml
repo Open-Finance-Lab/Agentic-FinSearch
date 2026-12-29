@@ -92,6 +92,9 @@ override-dependencies = [
     # major must be checked against its tools by hand. mcp_server/sec_edgar_server.py
     # bridges the edgartools 6 API changes.
     "edgartools>=6.7.0,<7",    # GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86 (via sec-edgar-mcp)
+    # Sphinx 8 and sphinx-rtd-theme cap docutils below the patched release; the docs build
+    # the same with it. <0.24: an override also hides their caps, so check a new minor by hand.
+    "docutils>=0.23.1,<0.24",  # GHSA-c3cf-rq9c-2hg9, GHSA-v94f-35v7-v735 (via sphinx; via rich-rst <- cyclopts <- fastmcp)
     "mistune>=3.3.4",          # GHSA: quadratic-time DoS in parse_link_text/parse_link_href/image precedence_scan (Dependabot #183, #311, #312; via nbconvert)
 ]
 
