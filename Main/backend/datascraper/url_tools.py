@@ -8,6 +8,7 @@ import logging
 import requests
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, Optional
 from urllib.parse import urlparse
@@ -296,6 +297,83 @@ def scrape_with_playwright(url: str) -> str:
         return ""
 
 
+def _is_yahoo_finance(url: str) -> bool:
+    try:
+        host = urlparse(url).netloc.lower()
+    except ValueError:
+        return False
+    return host == "finance.yahoo.com" or host.endswith(".finance.yahoo.com")
+
+
+def _news_articles(node):
+    """Yield every schema.org news article in a parsed JSON-LD value."""
+    if isinstance(node, list):
+        for item in node:
+            yield from _news_articles(item)
+    elif isinstance(node, dict):
+        types = node.get("@type")
+        types = types if isinstance(types, list) else [types]
+        if any(isinstance(t, str) and t.endswith("NewsArticle") for t in types):
+            yield node
+        yield from _news_articles(node.get("@graph"))
+
+
+def _one_line(value) -> str:
+    """Page-supplied metadata as one short line, so it cannot add lines of its own."""
+    if not isinstance(value, str):
+        return ""
+    # JSON can carry half an emoji, which no model API can encode.
+    return " ".join(value.encode("utf-8", "ignore").decode().split())[:300]
+
+
+def _names(value) -> str:
+    """The name(s) in a schema.org Person/Organization, a list of them, or a string."""
+    items = value if isinstance(value, list) else [value]
+    names = [_one_line(i.get("name") if isinstance(i, dict) else i) for i in items]
+    return _one_line(", ".join(n for n in names if n))
+
+
+def _utc(value) -> str:
+    """An ISO timestamp as UTC. One without a time zone keeps only its date."""
+    try:
+        when = datetime.fromisoformat(value)
+        if when.tzinfo is None:
+            return when.strftime("%Y-%m-%d")
+        return when.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    except (TypeError, ValueError, OverflowError):
+        return ""
+
+
+def _article_header(soup) -> str:
+    """Headline, publisher, author and UTC publish time of a news article, from the
+    page's JSON-LD; "" for any other page. Read it before <script> tags are dropped."""
+    articles = {}
+    for tag in soup.find_all("script", type="application/ld+json"):
+        try:
+            found = list(_news_articles(json.loads(tag.get_text(), strict=False)))
+        except (ValueError, RecursionError):
+            continue
+        for article in found:
+            headline = _one_line(article.get("headline"))
+            if headline:
+                articles.setdefault(headline, article)
+    if len(articles) != 1:  # none, or a section page listing several stories
+        return ""
+    (headline, article), = articles.items()
+
+    # On a syndicated story Yahoo is the publisher and the newsroom is the provider.
+    publisher, source = _names(article.get("publisher")), _names(article.get("provider"))
+    if source:
+        same = re.sub(r"\W", "", source).lower() == re.sub(r"\W", "", publisher).lower()
+        publisher = source if same or not publisher else f"{source} (via {publisher})"
+
+    fields = [("Headline", headline), ("Publisher", publisher),
+              ("Author", _names(article.get("author"))), ("Published", _utc(article.get("datePublished")))]
+    if str(article.get("isAccessibleForFree")).lower() == "false":
+        fields.append(("Access", "for subscribers only; the text below may be partial"))
+    return "\n".join(f"{label}: {value}" for label, value in fields if value)
+
+
 def _scrape_url_impl(url: str) -> str:
     """
     Core scraping logic - callable directly.
@@ -311,6 +389,7 @@ def _scrape_url_impl(url: str) -> str:
         return json.dumps({"error": "URL refused by security policy", "url": url})
 
     text = ""
+    header = ""
     used_method = "requests"
 
     try:
@@ -318,6 +397,7 @@ def _scrape_url_impl(url: str) -> str:
         response.raise_for_status()
 
         soup = BeautifulSoup(response.text, 'html.parser')
+        header = _article_header(soup)
 
         for tag in soup(['script', 'style', 'noscript', 'iframe', 'svg', 'header', 'footer', 'nav', 'aside']):
             tag.decompose()
@@ -329,20 +409,28 @@ def _scrape_url_impl(url: str) -> str:
         for el in soup.find_all(class_=_consent_re):
             el.decompose()
 
+        # Yahoo wraps an article in a local-time date, tickers and footer links; its
+        # own body element holds the story alone.
+        yahoo_body = soup.select_one('[data-testid="article-body"]') if _is_yahoo_finance(url) else None
+        article_text = yahoo_body.get_text(separator='\n', strip=True) if yahoo_body else ""
+        has_yahoo_body = bool(article_text)
+
         # Prefer article/main content over full body
-        article_text = ""
         for sel in ['article', 'main', '[role="main"]', '.caas-body', '.article-body']:
+            if article_text:
+                break
             tag = soup.select_one(sel)
             if tag:
                 candidate = tag.get_text(separator='\n', strip=True)
                 if len(candidate) > 200:
                     article_text = candidate
                     logger.info(f"[BS4] Used selector '{sel}' ({len(candidate)} chars)")
-                    break
 
         text = _clean_text(article_text if article_text else soup.get_text(separator='\n', strip=True))
 
-        is_suspicious = len(text) < 500 or "javascript" in text.lower() or "enable js" in text.lower()
+        # A premium Yahoo story can be shorter than 500 characters and still be complete.
+        is_suspicious = not has_yahoo_body and (
+            len(text) < 500 or "javascript" in text.lower() or "enable js" in text.lower())
 
         if is_suspicious:
             logger.info(f"Content suspicious (len={len(text)}), attempting Playwright fallback for {url}")
@@ -366,6 +454,10 @@ def _scrape_url_impl(url: str) -> str:
     if len(text) > page_limits.COMPRESS_MIN_CHARS:
         logger.info(f"Compressing content for {url} (Length: {len(text)})")
         text = _smart_compress(text, url)
+
+    # After compression, so the model cannot reword it; before the cap, so it is counted.
+    if header:
+        text = f"{header}\n\n{text}"
 
     # With a raised compression threshold, an uncompressed page can exceed the
     # context cap; the tool result goes straight to the agent, so cut it here.
@@ -399,15 +491,7 @@ def scrape_url(url: str) -> str:
     Returns:
         JSON with page content or error
     """
-    # Properly validate Yahoo Finance URL by checking hostname
-    try:
-        parsed = urlparse(url)
-        hostname = parsed.netloc.lower()
-        is_yahoo_finance = hostname == "finance.yahoo.com" or hostname.endswith(".finance.yahoo.com")
-    except Exception:
-        is_yahoo_finance = False
-
-    if is_yahoo_finance:
+    if _is_yahoo_finance(url):
         logger.warning(f"Yahoo Finance scraping fallback triggered: {url}. MCP tools should be preferred.")
         result_json = _scrape_url_impl(url)
         try:
