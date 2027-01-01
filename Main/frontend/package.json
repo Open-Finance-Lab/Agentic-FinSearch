@@ -15,21 +15,21 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "dompurify": "3.5.1",
-    "katex": "^0.19.1",
-    "markdown-it": "^14.3.3",
+    "dompurify": "3.5.2",
+    "katex": "^0.19.4",
+    "markdown-it": "^14.4.1",
     "markdown-it-texmath": "^1.0.0",
     "marked": "^12.0.2"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.19",
-    "@babel/preset-env": "^7.29.17",
+    "@babel/core": "^7.29.21",
+    "@babel/preset-env": "^7.29.20",
     "babel-loader": "^9.1.3",
     "copy-webpack-plugin": "^14.0.0",
     "css-loader": "^7.1.5",
     "jsdom": "^26.1.0",
     "style-loader": "^4.0.0",
-    "webpack": "^5.113.0",
+    "webpack": "^5.114.5",
     "webpack-cli": "^5.1.4"
   }
 }
